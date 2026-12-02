@@ -23,6 +23,17 @@
     ]);
     const DEFAULT_CUSTOM_FORMAT = CUSTOM_FORMATS[0].value;
     const formatInfo = (value) => CUSTOM_FORMATS.find((item) => item.value === value) || CUSTOM_FORMATS[0];
+    const PROFILE_SOURCES = Object.freeze(['custom', 'vertexai']);
+    const VERTEX_AUTH_MODES = Object.freeze(['service_account', 'express']);
+    const COMMON_VERTEX_MODELS = Object.freeze([
+        'gemini-2.5-pro',
+        'gemini-2.5-flash',
+        'gemini-2.5-flash-lite',
+        'gemini-2.0-flash',
+    ]);
+    const normalizeSource = (value) => (value === 'vertexai' ? 'vertexai' : 'custom');
+    const normalizeVertexAuthMode = (value) => (value === 'express' ? 'express' : 'service_account');
+    const normalizeRegion = (value) => String(value || '').trim();
 
     function getCtx() {
         try {
@@ -84,20 +95,30 @@
         const cleanProfiles = rawProfiles
             .filter((p) => p && typeof p === 'object')
             .map((p) => {
+                const source = normalizeSource(p.source);
+                const authMode = source === 'vertexai' ? normalizeVertexAuthMode(p.authMode) : 'service_account';
+                const region = source === 'vertexai' ? normalizeRegion(p.region) : '';
                 const models = splitModelValues(p.model, p.models);
                 const model = models[0] || '';
+                const rawKey = p.key !== undefined ? p.key : p.apiKey;
+                const key = source === 'vertexai' && authMode !== 'express'
+                    ? ''
+                    : (typeof rawKey === 'string' ? rawKey : String(rawKey || ''));
                 return {
                     id: typeof p.id === 'string' && p.id ? p.id : uid(),
                     name: String(p.name || '').trim() || '未命名',
-                    url: String(p.url || '').trim().replace(/\/+$/, ''),
-                    key: typeof p.key === 'string' ? p.key : String(p.key || ''),
+                    source,
+                    authMode,
+                    region,
+                    url: source === 'vertexai' ? '' : String(p.url || '').trim().replace(/\/+$/, ''),
+                    key,
                     model,
                     models,
                     group: typeof p.group === 'string' ? p.group.trim() : '',
                     favorite: p.favorite === true,
-                    needsKey: p.needsKey === true,
-                    nativeKeyId: typeof p.nativeKeyId === 'string' ? p.nativeKeyId : '',
-                    apiFormat: formatInfo(p.apiFormat).value,
+                    needsKey: source === 'vertexai' && authMode !== 'express' ? false : p.needsKey === true,
+                    nativeKeyId: source === 'vertexai' ? '' : (typeof p.nativeKeyId === 'string' ? p.nativeKeyId : ''),
+                    apiFormat: source === 'vertexai' ? DEFAULT_CUSTOM_FORMAT : formatInfo(p.apiFormat).value,
                     lastCheck: p.lastCheck && typeof p.lastCheck === 'object' ? {
                         ok: p.lastCheck.ok === true,
                         at: Number(p.lastCheck.at) || 0,
@@ -108,8 +129,11 @@
         const dirty = rawProfiles.length !== cleanProfiles.length || rawProfiles.some((p, i) => {
             const c = cleanProfiles[i];
             if (!p || !c) return true;
-            return p.id !== c.id || String(p.name || '') !== c.name || String(p.url || '').replace(/\/+$/, '') !== c.url
-                || String(p.key || '') !== c.key || splitModelValues(p.model, p.models).join('\n') !== c.models.join('\n')
+            const rawKey = p.key !== undefined ? p.key : p.apiKey;
+            return p.id !== c.id || String(p.name || '') !== c.name
+                || p.source !== c.source || p.authMode !== c.authMode || String(p.region || '').trim() !== c.region
+                || (c.source === 'custom' && String(p.url || '').replace(/\/+$/, '') !== c.url)
+                || String(rawKey || '') !== c.key || splitModelValues(p.model, p.models).join('\n') !== c.models.join('\n')
                 || String(p.group || '').trim() !== c.group
                 || p.apiFormat !== c.apiFormat;
         });
@@ -131,6 +155,15 @@
                     && !url.username && !url.password && !url.search && !url.hash;
             } catch { return false; }
         }
+        const currentSource = () => {
+            const host = getCtx();
+            const api = $('#main_api').val() ?? host?.mainApi;
+            if (api !== 'openai') return '';
+            const selection = $('#chat_completion_source').val() ?? host?.chatCompletionSettings?.chat_completion_source;
+            if (selection === 'vertexai') return 'vertexai';
+            if (CUSTOM_FORMATS.some((item) => item.source === selection) || selection === 'custom') return 'custom';
+            return '';
+        };
         const currentFormat = () => {
             const host = getCtx()?.chatCompletionSettings;
             const selection = $('#chat_completion_source').val();
@@ -139,22 +172,65 @@
         };
         const currentUrl = () => {
             const host = getCtx();
-            const selection = $('#chat_completion_source').val();
-            const custom = selection != null ? CUSTOM_FORMATS.some((item) => item.source === selection)
-                : host?.chatCompletionSettings?.chat_completion_source === 'custom';
-            const api = $('#main_api').val() ?? host?.mainApi;
-            return api === 'openai' && custom
-                ? normalizeApiBaseUrl($('#custom_api_url_text').val() ?? host?.chatCompletionSettings?.custom_url) : '';
+            if (currentSource() !== 'custom') return '';
+            return normalizeApiBaseUrl($('#custom_api_url_text').val() ?? host?.chatCompletionSettings?.custom_url);
         };
-        const sameConnection = (a, b) => normalizeApiBaseUrl(a.url) === normalizeApiBaseUrl(b.url)
-            && String(a.key || '') === String(b.key || '')
-            && String(a.nativeKeyId || '') === String(b.nativeKeyId || '')
-            && formatInfo(a.apiFormat).value === formatInfo(b.apiFormat).value;
-        const currentModel = () => String($('#custom_model_id').val() ?? getCtx()?.chatCompletionSettings?.custom_model ?? '').trim();
+        const currentVertexAuthMode = () => {
+            const host = getCtx()?.chatCompletionSettings;
+            const domVal = $('#vertexai_auth_mode').val();
+            return normalizeVertexAuthMode(domVal ?? host?.vertexai_auth_mode);
+        };
+        const currentVertexRegion = () => {
+            const host = getCtx()?.chatCompletionSettings;
+            const domVal = $('#vertexai_region').val();
+            return normalizeRegion(domVal ?? host?.vertexai_region);
+        };
+        const sameConnection = (a, b) => {
+            const sa = normalizeSource(a.source);
+            const sb = normalizeSource(b.source);
+            if (sa !== sb) return false;
+            if (sa === 'vertexai') {
+                const aa = normalizeVertexAuthMode(a.authMode);
+                const ab = normalizeVertexAuthMode(b.authMode);
+                if (aa !== ab) return false;
+                if (normalizeRegion(a.region) !== normalizeRegion(b.region)) return false;
+                return aa === 'express' ? String(a.key || '') === String(b.key || '') : true;
+            }
+            return normalizeApiBaseUrl(a.url) === normalizeApiBaseUrl(b.url)
+                && String(a.key || '') === String(b.key || '')
+                && String(a.nativeKeyId || '') === String(b.nativeKeyId || '')
+                && formatInfo(a.apiFormat).value === formatInfo(b.apiFormat).value;
+        };
+        const currentModel = () => {
+            const host = getCtx()?.chatCompletionSettings;
+            if (currentSource() === 'vertexai') {
+                return String($('#model_vertexai_select').val() ?? host?.vertexai_model ?? '').trim();
+            }
+            return String($('#custom_model_id').val() ?? host?.custom_model ?? '').trim();
+        };
         function currentProfile() {
+            const src = currentSource();
+            if (!src) return null;
+            if (src === 'vertexai') {
+                const authMode = currentVertexAuthMode();
+                const region = currentVertexRegion();
+                const matches = settings.profiles.filter((p) => {
+                    if (normalizeSource(p.source) !== 'vertexai') return false;
+                    if (normalizeVertexAuthMode(p.authMode) !== authMode) return false;
+                    if (p.region && region && normalizeRegion(p.region) !== region) return false;
+                    return true;
+                });
+                if (matches.length === 1) return matches[0];
+                const known = matches.find((p) => p.id === activeProfileId);
+                if (known) return known;
+                const model = currentModel();
+                const matchesModel = matches.filter((p) => model && profileModels(p).includes(model));
+                return matchesModel.length === 1 ? matchesModel[0] : null;
+            }
             const url = currentUrl();
             if (!url) return null;
-            const matches = settings.profiles.filter(p => normUrl(p.url) === url && formatInfo(p.apiFormat).value === currentFormat());
+            const matches = settings.profiles.filter(p => normalizeSource(p.source) === 'custom'
+                && normUrl(p.url) === url && formatInfo(p.apiFormat).value === currentFormat());
             if (matches.length === 1) return matches[0];
             const known = matches.find(p => p.id === activeProfileId);
             if (known) return known;
@@ -185,11 +261,19 @@
         }
 
         const profileModels = (p) => splitModelValues(p && p.model, p && p.models);
+        const profileSourceBadge = (p) => {
+            if (normalizeSource(p?.source) === 'vertexai') {
+                return normalizeVertexAuthMode(p?.authMode) === 'express' ? '[Vertex · Key]' : '[Vertex · JSON]';
+            }
+            return '[Custom]';
+        };
         const matchSearch = (p) => {
             if (!searchQuery) return true;
             const q = searchQuery.toLowerCase();
             return p.name.toLowerCase().includes(q)
                 || p.url.toLowerCase().includes(q)
+                || (p.region || '').toLowerCase().includes(q)
+                || profileSourceBadge(p).toLowerCase().includes(q)
                 || profileModels(p).some((m) => m.toLowerCase().includes(q))
                 || (p.group || '').toLowerCase().includes(q);
         };
@@ -227,6 +311,7 @@
         }
 
         const SECRET_KEY_CUSTOM = 'api_key_custom';
+        const SECRET_KEY_VERTEXAI = 'api_key_vertexai';
         const SECRET_LABEL = 'API 快切';
         const TT = Boolean(window.__TAURITAVERN__);
 
@@ -305,6 +390,49 @@
             save();
         }
 
+        async function writeVertexApiKey(value) {
+            const keyVal = String(value || '').trim();
+            if (!keyVal) throw new Error('Vertex AI Express Mode 缺少 API Key');
+            let secretApi;
+            try { secretApi = await import('/scripts/secrets.js'); } catch { /* Older builds may not expose /scripts/secrets.js */ }
+            const targetKey = secretApi?.SECRET_KEYS?.VERTEXAI || SECRET_KEY_VERTEXAI;
+            if (typeof secretApi?.writeSecret === 'function') {
+                await secretApi.writeSecret(targetKey, keyVal);
+                return;
+            }
+            const res = await fetchTimeout('/api/secrets/write', {
+                method: 'POST',
+                headers: ctx.getRequestHeaders(),
+                body: JSON.stringify({ key: targetKey, value: keyVal, label: SECRET_LABEL }),
+            });
+            if (!res.ok) throw new Error('Vertex AI 密钥写入失败 (HTTP ' + res.status + ')');
+            if (typeof secretApi?.readSecretState === 'function') {
+                await secretApi.readSecretState();
+            }
+        }
+
+        function setControlValueWithOption(selector, value) {
+            const $el = $(selector);
+            if (!$el.length) return false;
+            const strVal = String(value || '');
+            if ($el.is('select')) {
+                const exists = $el.find('option').toArray().some((opt) => String(opt.value) === strVal);
+                if (!exists && strVal) {
+                    $el.append($('<option></option>').val(strVal).text(strVal));
+                }
+                if (String($el.val() || '') !== strVal) {
+                    $el.val(strVal).trigger('change');
+                    return true;
+                }
+                return false;
+            }
+            if (String($el.val() || '') !== strVal) {
+                $el.val(strVal).trigger('input').trigger('change');
+                return true;
+            }
+            return false;
+        }
+
         /* ---------------- 核心：应用配置 ---------------- */
         let applyBusy = false;
 
@@ -321,6 +449,89 @@
             invalidateNativeSync();
             try {
                 const previous = currentProfile();
+                const sourceType = normalizeSource(p.source);
+                const targetModel = String(modelOverride !== undefined ? modelOverride : (p.model || '')).trim();
+                let connect;
+
+                if (sourceType === 'vertexai') {
+                    const authMode = normalizeVertexAuthMode(p.authMode);
+                    const key = String(p.key || '').trim();
+                    const region = normalizeRegion(p.region);
+                    if (authMode === 'express' && !key) {
+                        throw new Error('此 Vertex AI Express 预设缺少 API Key，请在扩展设置中编辑并补填');
+                    }
+
+                    const configureVertex = async () => {
+                        const main = await waitForElement('#main_api');
+                        if (!main.length) throw new Error('请先打开 API 连接抽屉');
+                        setSelectValueIfNeeded('#main_api', 'openai');
+                        const source = await waitForElement('#chat_completion_source');
+                        if (!source.find('option').toArray().some((option) => option.value === 'vertexai')) {
+                            throw new Error('当前酒馆版本不支持 Google Vertex AI 渠道');
+                        }
+                        setSelectValueIfNeeded('#chat_completion_source', 'vertexai');
+                        if (ctx.chatCompletionSettings) {
+                            ctx.chatCompletionSettings.chat_completion_source = 'vertexai';
+                        }
+
+                        await waitForElement('#vertexai_auth_mode, #model_vertexai_select');
+
+                        const $authSelect = $('#vertexai_auth_mode');
+                        if ($authSelect.length) {
+                            setSelectValueIfNeeded('#vertexai_auth_mode', authMode);
+                        } else {
+                            const $authRadio = $(`input[name="vertexai_auth_mode"][value="${authMode}"]`);
+                            if ($authRadio.length && !$authRadio.prop('checked')) {
+                                $authRadio.prop('checked', true).trigger('change');
+                            }
+                        }
+                        if (ctx.chatCompletionSettings) {
+                            ctx.chatCompletionSettings.vertexai_auth_mode = authMode;
+                        }
+
+                        // 严禁写入或清空 vertexai_service_account_json；仅 Express Mode 写入 api_key_vertexai
+                        if (authMode === 'express') {
+                            await writeVertexApiKey(key);
+                            if ($('#api_key_vertexai').length) {
+                                $('#api_key_vertexai').val('').trigger('input');
+                            }
+                        }
+
+                        if (region) {
+                            setControlValueWithOption('#vertexai_region', region);
+                            if (ctx.chatCompletionSettings) {
+                                ctx.chatCompletionSettings.vertexai_region = region;
+                            }
+                        }
+
+                        if (targetModel) {
+                            setControlValueWithOption('#model_vertexai_select', targetModel);
+                            if (ctx.chatCompletionSettings) {
+                                ctx.chatCompletionSettings.vertexai_model = targetModel;
+                            }
+                        }
+
+                        save();
+                        return document.getElementById('api_button_openai');
+                    };
+
+                    if (TT) {
+                        const { withConnectionValidationSuspended } = await import('/script.js');
+                        if (typeof withConnectionValidationSuspended !== 'function') throw new Error('此 TT 版本缺少安全切换连接所需的接口');
+                        connect = await withConnectionValidationSuspended('API 快切', configureVertex);
+                    } else {
+                        connect = await configureVertex();
+                    }
+                    activeProfileId = p.id;
+                    if (connect?.isConnected) connect.click();
+                    save();
+                    rememberRecent(p, previous);
+                    toastr.info('已切换到「' + p.name + '」（' + profileSourceBadge(p) + '）', 'API 快切');
+                    renderAll();
+                    setTimeout(() => { try { renderAll(); } catch { /* ignore */ } }, 400);
+                    return true;
+                }
+
                 const url = normUrl(p.url);
                 const key = String(p.key || '');
                 if (p.needsKey && !key && !p.nativeKeyId) throw new Error('此站点缺少 API Key，请在扩展设置中编辑并补填');
@@ -331,7 +542,6 @@
                 const getControls = () => Object.fromEntries([...document.querySelectorAll(controls)].map((el) => [el.id, el]));
                 const ready = (fields) => fields.main_api?.value === 'openai' && fields.chat_completion_source?.value === targetFormat.source
                     && fields.custom_api_url_text && fields.custom_model_id && fields.api_key_custom && fields.api_button_openai;
-                const targetModel = String(modelOverride !== undefined ? modelOverride : (p.model || '')).trim();
                 const configure = async () => {
                     const main = await waitForElement('#main_api');
                     if (!main.length) throw new Error('请先打开 API 连接抽屉');
@@ -357,7 +567,6 @@
                     $(fields.api_key_custom).val('').trigger('input');
                     return fields.api_button_openai;
                 };
-                let connect;
                 if (TT) {
                     const { withConnectionValidationSuspended } = await import('/script.js');
                     if (typeof withConnectionValidationSuspended !== 'function') throw new Error('此 TT 版本缺少安全切换连接所需的接口');
@@ -368,6 +577,7 @@
                 if (!connect.isConnected) throw new Error('连接面板已关闭，请打开后重试');
                 activeProfileId = p.id;
                 connect.click();
+                save();
                 rememberRecent(p, previous);
                 toastr.info('已提交「' + p.name + '」，请查看酒馆连接状态', 'API 快切');
                 renderAll();
@@ -957,12 +1167,15 @@
         /* ---------------- 设置面板：配置卡片 ---------------- */
         function profileCard(p) {
             const active = isActive(p);
+            const isVertex = normalizeSource(p.source) === 'vertexai';
+            const authMode = normalizeVertexAuthMode(p.authMode);
             const models = profileModels(p);
             const folded = isModelFolded(p);
             const card = $('<div class="aqs-card"></div>').toggleClass('aqs-active', active);
 
             const head = $('<div class="aqs-card-head"></div>');
             $('<span class="aqs-card-name"></span>').text(p.name).appendTo(head);
+            $('<span class="aqs-badge aqs-source-badge"></span>').text(profileSourceBadge(p)).appendTo(head);
             if (active) $('<span class="aqs-badge">当前</span>').appendTo(head);
             $('<button type="button" class="aqs-btn aqs-favorite"></button>')
                 .attr({ 'aria-label': (p.favorite ? '取消收藏 ' : '收藏 ') + p.name, 'aria-pressed': String(Boolean(p.favorite)) })
@@ -976,16 +1189,28 @@
                 }).appendTo(head);
             card.append(head);
 
-            $('<div class="aqs-card-url"></div>').text(p.url).appendTo(card);
+            const subtitle = isVertex
+                ? ('Vertex AI · ' + (authMode === 'express' ? 'Express Mode' : 'Service Account') + (p.region ? ' · ' + p.region : ''))
+                : p.url;
+            $('<div class="aqs-card-url"></div>').text(subtitle).appendTo(card);
 
             const meta = $('<div class="aqs-card-meta"></div>');
             if (models.length) $('<span class="aqs-chip aqs-chip-model"></span>').text(modelSummary(models)).attr('title', models.join('\n')).appendTo(meta);
             if (models.length > 1) $('<span class="aqs-chip aqs-chip-dim"></span>').text(models.length + ' 个模型').appendTo(meta);
-            $('<span class="aqs-chip aqs-chip-dim"></span>').text(p.key ? '已保存密钥' : p.nativeKeyId ? '已绑定 TT 密钥（不可读）' : p.needsKey ? '待补密钥' : '无密钥').appendTo(meta);
-            $('<span class="aqs-chip aqs-chip-dim"></span>').text(formatInfo(p.apiFormat).label).appendTo(meta);
-            $('<span class="aqs-chip aqs-chip-check"></span>').text(checkLabel(p))
-                .attr('title', p.lastCheck ? '最近检查：' + new Date(p.lastCheck.at).toLocaleString() : '只读取模型列表，不验证聊天')
-                .appendTo(meta);
+            if (isVertex) {
+                $('<span class="aqs-chip aqs-chip-dim"></span>').text(
+                    authMode === 'service_account'
+                        ? '复用酒馆 JSON 凭证'
+                        : (p.key ? '已保存 Express Key' : '待补 Express Key')
+                ).appendTo(meta);
+                $('<span class="aqs-chip aqs-chip-dim"></span>').text(p.region ? '区域：' + p.region : '默认区域').appendTo(meta);
+            } else {
+                $('<span class="aqs-chip aqs-chip-dim"></span>').text(p.key ? '已保存密钥' : p.nativeKeyId ? '已绑定 TT 密钥（不可读）' : p.needsKey ? '待补密钥' : '无密钥').appendTo(meta);
+                $('<span class="aqs-chip aqs-chip-dim"></span>').text(formatInfo(p.apiFormat).label).appendTo(meta);
+                $('<span class="aqs-chip aqs-chip-check"></span>').text(checkLabel(p))
+                    .attr('title', p.lastCheck ? '最近检查：' + new Date(p.lastCheck.at).toLocaleString() : '只读取模型列表，不验证聊天')
+                    .appendTo(meta);
+            }
             card.append(meta);
 
             if (models.length > 1 && !folded) {
@@ -1008,9 +1233,11 @@
             const btns = $('<div class="aqs-card-btns"></div>');
             $('<button class="menu_button aqs-btn aqs-btn-primary" title="切换到默认模型"><i class="fa-solid fa-plug"></i> 使用</button>')
                 .on('click', () => applyProfile(p)).appendTo(btns);
-            $('<button type="button" class="menu_button aqs-btn" title="只读取本站模型列表，不发送聊天消息" aria-label="检查模型列表"><i class="fa-solid fa-heart-pulse"></i></button>')
-                .prop('disabled', profileChecks.has(p.id))
-                .on('click', () => checkProfile(p)).appendTo(btns);
+            if (!isVertex) {
+                $('<button type="button" class="menu_button aqs-btn" title="只读取本站模型列表，不发送聊天消息" aria-label="检查模型列表"><i class="fa-solid fa-heart-pulse"></i></button>')
+                    .prop('disabled', profileChecks.has(p.id))
+                    .on('click', () => checkProfile(p)).appendTo(btns);
+            }
             if (models.length > 1) {
                 $('<button class="menu_button aqs-btn" title="展开 / 折叠该站模型"><i class="fa-solid fa-layer-group"></i> 模型</button>')
                     .on('click', (e) => {
@@ -1020,13 +1247,15 @@
                         renderAll();
                     }).appendTo(btns);
             }
-            $('<button class="menu_button aqs-btn" title="从该接口获取模型列表并设为默认模型"><i class="fa-solid fa-microchip"></i></button>')
-                .on('click', () => openModelPicker(p.url, p.key, (m) => {
-                    setProfileModels(p, profileModels(p), m);
-                    save();
-                    renderAll();
-                    toastr.success('已为「' + p.name + '」设置默认模型：' + m);
-                }, p.nativeKeyId, p.apiFormat)).appendTo(btns);
+            if (!isVertex) {
+                $('<button class="menu_button aqs-btn" title="从该接口获取模型列表并设为默认模型"><i class="fa-solid fa-microchip"></i></button>')
+                    .on('click', () => openModelPicker(p.url, p.key, (m) => {
+                        setProfileModels(p, profileModels(p), m);
+                        save();
+                        renderAll();
+                        toastr.success('已为「' + p.name + '」设置默认模型：' + m);
+                    }, p.nativeKeyId, p.apiFormat)).appendTo(btns);
+            }
             $('<button class="menu_button aqs-btn" title="编辑"><i class="fa-solid fa-pen"></i></button>')
                 .on('click', () => startEdit(p)).appendTo(btns);
             $('<button class="menu_button aqs-btn aqs-danger" title="删除"><i class="fa-solid fa-trash"></i></button>')
@@ -1249,7 +1478,15 @@
         /* ---------------- 表单 ---------------- */
         function refreshFormKeyState() {
             const field = $('#aqs_key');
-            const profile = settings.profiles.find((p) => p.id === editingId && normalizeApiBaseUrl(p.url) === formUrl());
+            const isVertex = normalizeSource($('#aqs_source').val()) === 'vertexai';
+            if (isVertex) {
+                field.attr('placeholder', '输入 Vertex Express API Key (如 AQ.Ab8...)');
+                const visible = field.attr('type') !== 'password';
+                $('#aqs_key_toggle').prop('disabled', false).attr('aria-pressed', String(visible))
+                    .text(visible ? '隐藏' : '显示');
+                return;
+            }
+            const profile = settings.profiles.find((p) => p.id === editingId && normalizeSource(p.source) === 'custom' && normalizeApiBaseUrl(p.url) === formUrl());
             const bound = Boolean(profile?.nativeKeyId && !String(field.val() || '').trim());
             if (bound) field.attr('type', 'password');
             field.attr('placeholder', bound ? 'TT 已绑定密钥（明文不可读）' : '输入站点密钥');
@@ -1260,14 +1497,39 @@
                 : profile?.needsKey && !field.val() ? '此站点缺少可用密钥，请绑定或补填。' : '');
         }
 
+        function syncFormVisibility() {
+            const source = normalizeSource($('#aqs_source').val());
+            const isVertex = source === 'vertexai';
+            const authMode = normalizeVertexAuthMode($('#aqs_vertexai_auth_mode').val());
+            const isExpress = isVertex && authMode === 'express';
+
+            $('#aqs_url_field').toggle(!isVertex);
+            $('#aqs_url').prop('required', !isVertex);
+            $('#aqs_api_format_field').toggle(!isVertex);
+            $('#aqs_fetch_models').toggle(!isVertex);
+
+            $('#aqs_vertexai_auth_field').toggle(isVertex);
+            $('#aqs_vertexai_region_field').toggle(isVertex);
+            $('#aqs_vertexai_model_presets').toggle(isVertex);
+            $('#aqs_vertexai_sa_hint').toggle(isVertex && !isExpress);
+
+            $('#aqs_key_field').toggle(!isVertex || isExpress);
+            $('#aqs_name').attr('placeholder', isVertex ? '例如 Vertex Pro' : '留空则用域名');
+            refreshFormKeyState();
+        }
+
         function startEdit(p) {
             formRevision++;
             editingId = p.id;
+            const source = normalizeSource(p.source);
+            $('#aqs_source').val(source);
+            $('#aqs_vertexai_auth_mode').val(normalizeVertexAuthMode(p.authMode));
+            $('#aqs_vertexai_region').val(normalizeRegion(p.region));
             $('#aqs_name').val(p.name);
-            $('#aqs_url').val(p.url);
+            $('#aqs_url').val(source === 'vertexai' ? '' : p.url);
             $('#aqs_key').val(p.key || '').attr('type', 'password');
             $('#aqs_api_format').val(formatInfo(p.apiFormat).value);
-            refreshFormKeyState();
+            syncFormVisibility();
             $('#aqs_model').val(profileModels(p).join('\n'));
             if (p.group && groupNames().includes(p.group)) setGroupState(p.group, false);
             else if (p.group) setGroupState('', true, p.group);
@@ -1282,11 +1544,14 @@
         function resetForm() {
             formRevision++;
             editingId = null;
-            $('#aqs_name, #aqs_url, #aqs_key, #aqs_model').val('');
+            $('#aqs_source').val('custom');
+            $('#aqs_vertexai_auth_mode').val('service_account');
+            $('#aqs_name, #aqs_url, #aqs_key, #aqs_model, #aqs_vertexai_region').val('');
             $('#aqs_key').attr('type', 'password').attr('placeholder', '输入站点密钥');
             $('#aqs_key_toggle').attr('aria-pressed', 'false').text('显示').prop('disabled', false);
             $('#aqs_api_format').val(DEFAULT_CUSTOM_FORMAT);
             $('#aqs_form_hint').text('');
+            syncFormVisibility();
             setGroupState('', false);
             $('#aqs_form_title').text('新增站点');
             $('#aqs_save').html('<i class="fa-solid fa-plus"></i> 保存站点');
@@ -1335,24 +1600,69 @@
         async function onSave(useNow = false) {
             if (bindingBusy) { describeNativeSync('正在绑定密钥，请稍候再保存。'); return; }
             if (applyBusy) return;
-            const url = formUrl();
-            const name = String($('#aqs_name').val() || '').trim()
-                || (validApiUrl(url) ? uniqueProfileName(profileNameFromUrl(url)) : '');
-            const key = String($('#aqs_key').val() || '').trim();
+            const source = normalizeSource($('#aqs_source').val());
             const models = splitModelValues($('#aqs_model').val());
             const model = models[0] || '';
             const group = currentGroupValue();
-            const apiFormat = formatInfo($('#aqs_api_format').val()).value;
 
-            if (!validApiUrl(url)) {
-                $('#aqs_form_hint').text('请输入有效的 HTTP(S) API 地址。');
-                $('#aqs_url')[0].focus();
-                return;
+            let edits;
+            if (source === 'vertexai') {
+                const authMode = normalizeVertexAuthMode($('#aqs_vertexai_auth_mode').val());
+                const region = normalizeRegion($('#aqs_vertexai_region').val());
+                const key = authMode === 'express' ? String($('#aqs_key').val() || '').trim() : '';
+                const defaultName = authMode === 'express' ? 'Vertex Express' : 'Vertex SA';
+                const name = String($('#aqs_name').val() || '').trim() || uniqueProfileName(defaultName);
+                edits = {
+                    name,
+                    source: 'vertexai',
+                    authMode,
+                    region,
+                    url: '',
+                    key,
+                    model,
+                    models,
+                    group,
+                    apiFormat: DEFAULT_CUSTOM_FORMAT,
+                };
+            } else {
+                const url = formUrl();
+                const name = String($('#aqs_name').val() || '').trim()
+                    || (validApiUrl(url) ? uniqueProfileName(profileNameFromUrl(url)) : '');
+                const key = String($('#aqs_key').val() || '').trim();
+                const apiFormat = formatInfo($('#aqs_api_format').val()).value;
+
+                if (!validApiUrl(url)) {
+                    $('#aqs_form_hint').text('请输入有效的 HTTP(S) API 地址。');
+                    $('#aqs_url')[0].focus();
+                    return;
+                }
+                edits = {
+                    name,
+                    source: 'custom',
+                    authMode: 'service_account',
+                    region: '',
+                    url,
+                    key,
+                    model,
+                    models,
+                    group,
+                    apiFormat,
+                };
             }
+
             let saved;
-            const edits = { name, url, key, model, models, group, apiFormat };
+            const name = edits.name;
             const update = (profile) => {
-                const sameUrl = normalizeApiBaseUrl(profile.url) === url;
+                if (edits.source === 'vertexai') {
+                    const next = { ...edits, nativeKeyId: '' };
+                    if (!sameConnection(profile, next)) invalidateProfileCheck(profile);
+                    return Object.assign(profile, next, {
+                        needsKey: edits.authMode === 'express' && !edits.key,
+                    });
+                }
+                const url = edits.url;
+                const key = edits.key;
+                const sameUrl = normalizeSource(profile.source) === 'custom' && normalizeApiBaseUrl(profile.url) === url;
                 const hadCredential = Boolean(profile.key || profile.nativeKeyId);
                 const nativeKeyId = !key && sameUrl ? profile.nativeKeyId || '' : '';
                 const needsKey = !key && !nativeKeyId && (profile.needsKey === true || (!sameUrl && hadCredential));
@@ -1413,24 +1723,55 @@
                     if (!Array.isArray(arr)) throw new Error('文件格式不正确');
                     let added = 0, updated = 0;
                     for (const item of arr) {
-                        if (!item || typeof item.name !== 'string' || typeof item.url !== 'string') continue;
+                        if (!item || typeof item.name !== 'string') continue;
+                        const source = normalizeSource(item.source);
                         const models = splitModelValues(item.model, item.models);
-                        const clean = {
-                            name: String(item.name || '').trim(),
-                            url: normUrl(item.url),
-                            model: models[0] || '',
-                            models,
-                            group: typeof item.group === 'string' ? item.group.trim() : '',
-                            apiFormat: formatInfo(item.apiFormat).value,
-                        };
-                        if (!clean.name || !clean.url) continue;
-                        if (!validApiUrl(clean.url)) continue;
+                        let clean;
+                        if (source === 'vertexai') {
+                            const authMode = normalizeVertexAuthMode(item.authMode);
+                            clean = {
+                                name: String(item.name || '').trim(),
+                                source: 'vertexai',
+                                authMode,
+                                region: normalizeRegion(item.region),
+                                url: '',
+                                model: models[0] || '',
+                                models,
+                                group: typeof item.group === 'string' ? item.group.trim() : '',
+                                apiFormat: DEFAULT_CUSTOM_FORMAT,
+                            };
+                            if (!clean.name) continue;
+                        } else {
+                            if (typeof item.url !== 'string') continue;
+                            clean = {
+                                name: String(item.name || '').trim(),
+                                source: 'custom',
+                                authMode: 'service_account',
+                                region: '',
+                                url: normUrl(item.url),
+                                model: models[0] || '',
+                                models,
+                                group: typeof item.group === 'string' ? item.group.trim() : '',
+                                apiFormat: formatInfo(item.apiFormat).value,
+                            };
+                            if (!clean.name || !clean.url || !validApiUrl(clean.url)) continue;
+                        }
                         const dup = settings.profiles.find((x) => x.name === clean.name);
                         if (typeof item.favorite === 'boolean') clean.favorite = item.favorite;
-                        if (typeof item.key === 'string') {
-                            clean.key = item.key;
-                            if (item.key || !dup || normUrl(dup.url) !== clean.url) clean.nativeKeyId = '';
-                            clean.needsKey = !item.key && item.needsKey === true;
+                        const rawKey = item.key !== undefined ? item.key : item.apiKey;
+                        if (source === 'vertexai') {
+                            clean.nativeKeyId = '';
+                            if (clean.authMode === 'express') {
+                                clean.key = typeof rawKey === 'string' ? rawKey : '';
+                                clean.needsKey = !clean.key && item.needsKey === true;
+                            } else {
+                                clean.key = '';
+                                clean.needsKey = false;
+                            }
+                        } else if (typeof rawKey === 'string') {
+                            clean.key = rawKey;
+                            if (rawKey || !dup || normUrl(dup.url) !== clean.url) clean.nativeKeyId = '';
+                            clean.needsKey = !rawKey && item.needsKey === true;
                         } else if (!dup || normUrl(dup.url) !== clean.url) {
                             clean.key = '';
                             clean.nativeKeyId = '';
@@ -1499,7 +1840,9 @@
                     .toggleClass('aqs-active', isActive(p))
                     .toggleClass('aqs-has-models', multi);
                 const main = $('<span class="aqs-qp-main"></span>').appendTo(item);
-                $('<span class="aqs-qp-name"></span>').text(p.name).appendTo(main);
+                const nameRow = $('<span class="aqs-qp-name-row"></span>').appendTo(main);
+                $('<span class="aqs-qp-name"></span>').text(p.name).appendTo(nameRow);
+                $('<span class="aqs-source-badge aqs-qp-source-badge"></span>').text(profileSourceBadge(p)).appendTo(nameRow);
                 if (p.favorite) $('<span class="aqs-qp-favorite" aria-hidden="true">★</span>').appendTo(item);
                 if (models.length) {
                     $('<span class="aqs-qp-model"></span>')
@@ -2062,9 +2405,19 @@
         }
 
         function captureNativeApiSnapshot() {
+            const source = currentSource();
+            if (source === 'vertexai') {
+                return {
+                    source: 'vertexai',
+                    authMode: currentVertexAuthMode(),
+                    region: currentVertexRegion(),
+                    model: currentModel(),
+                };
+            }
+            if (source !== 'custom') return null;
             const url = currentUrl();
             if (!validApiUrl(url)) return null;
-            return { url, key: String($('#api_key_custom').val() || '').trim(), model: currentModel(), apiFormat: currentFormat() };
+            return { source: 'custom', url, key: String($('#api_key_custom').val() || '').trim(), model: currentModel(), apiFormat: currentFormat() };
         }
 
         function describeNativeSync(message) {
@@ -2165,7 +2518,7 @@
             closeNativeKeyPicker();
             const revision = bindingRevision;
             const snap = captureNativeApiSnapshot();
-            if (!snap) { describeNativeSync('请先在插头面板设置一个自定义 API 地址。'); return; }
+            if (!snap || snap.source !== 'custom') { describeNativeSync('请先在插头面板设置一个自定义 API 地址。'); return; }
             const draftTarget = captureNativeBindingDraft(snap);
             if (draftTarget.error) { describeNativeSync(draftTarget.error); return; }
             const binding = { snap, ...draftTarget, formRevision };
@@ -2300,7 +2653,7 @@
                 clear();
                 invalidateNativeSync();
                 const serial = syncSerial;
-                if (!snap) return;
+                if (!snap || snap.source !== 'custom') return;
                 if (snap.key && observesWrites) {
                     pending = { snap, serial };
                     describeNativeSync('等待酒馆保存新密钥…');
@@ -2390,15 +2743,22 @@
                       <button type="button" id="aqs_fill_current" class="aqs-btn">用当前连接填入</button>
                     </div>
                     <div class="aqs-form-grid">
-                      <label class="aqs-field aqs-field-wide"><span>API 地址</span><input id="aqs_url" class="text_pole" type="text" inputmode="url" placeholder="https://example.com/v1" autocomplete="off" spellcheck="false" required></label>
-                      <label class="aqs-field"><span>接口格式</span><select id="aqs_api_format" class="text_pole">${CUSTOM_FORMATS.map((item) => `<option value="${item.value}">${item.label}</option>`).join('')}</select></label>
+                      <label class="aqs-field aqs-field-wide"><span>API 来源 / Source</span><select id="aqs_source" class="text_pole"><option value="custom">Custom (OpenAI-compatible)</option><option value="vertexai">Google Vertex AI</option></select></label>
+                      <label id="aqs_url_field" class="aqs-field aqs-field-wide"><span>API 地址</span><input id="aqs_url" class="text_pole" type="text" inputmode="url" placeholder="https://example.com/v1" autocomplete="off" spellcheck="false" required></label>
+                      <label id="aqs_api_format_field" class="aqs-field"><span>接口格式</span><select id="aqs_api_format" class="text_pole">${CUSTOM_FORMATS.map((item) => `<option value="${item.value}">${item.label}</option>`).join('')}</select></label>
+                      <label id="aqs_vertexai_auth_field" class="aqs-field" style="display:none;"><span>认证模式 / Auth Mode</span><select id="aqs_vertexai_auth_mode" class="text_pole"><option value="service_account">Service Account (使用酒馆已有 JSON)</option><option value="express">Express Mode (API Key)</option></select></label>
+                      <label id="aqs_vertexai_region_field" class="aqs-field" style="display:none;"><span>区域 Region <small>可选</small></span><input id="aqs_vertexai_region" class="text_pole" type="text" list="aqs_vertexai_region_list" placeholder="例如 global 或 us-central1，留空保持当前" autocomplete="off" spellcheck="false"><datalist id="aqs_vertexai_region_list"><option value="global"></option><option value="us-central1"></option><option value="us-east5"></option><option value="europe-west1"></option><option value="asia-southeast1"></option></datalist></label>
                       <label class="aqs-field"><span>站点名称 <small>可选</small></span><input id="aqs_name" class="text_pole" type="text" placeholder="留空则用域名" autocomplete="off"></label>
-                      <div class="aqs-field"><label for="aqs_key">API Key <small>按站点要求填写</small></label>
+                      <div id="aqs_key_field" class="aqs-field"><label for="aqs_key">API Key <small>按站点要求填写</small></label>
                         <div class="aqs-input-action"><input id="aqs_key" class="text_pole" type="password" placeholder="输入站点密钥" autocomplete="off" data-tt-sensitive><button type="button" id="aqs_key_toggle" class="aqs-btn" aria-label="显示或隐藏 API Key" aria-pressed="false">显示</button></div>
+                      </div>
+                      <div id="aqs_vertexai_sa_hint" class="aqs-field aqs-field-wide aqs-sa-hint" style="display:none;">
+                        <span class="aqs-note">将直接复用酒馆中已上传/保存的 Service Account JSON 凭证（不会读取、修改或覆盖）。</span>
                       </div>
                       <div class="aqs-field aqs-field-wide">
                         <div class="aqs-field-header"><label for="aqs_model">模型 ID <small>首个为默认</small></label><button type="button" id="aqs_fetch_models" class="aqs-btn"><i class="fa-solid fa-list" aria-hidden="true"></i> 获取模型</button></div>
                         <textarea id="aqs_model" class="text_pole" rows="2" placeholder="可填写多个，用换行或逗号分隔" autocomplete="off" spellcheck="false"></textarea>
+                        <div id="aqs_vertexai_model_presets" class="aqs-model-presets" style="display:none;">${COMMON_VERTEX_MODELS.map((m) => `<button type="button" class="aqs-btn aqs-model-preset" data-model="${m}">${m}</button>`).join('')}</div>
                       </div>
                     </div>
                     <div class="aqs-field-label">分组 · 可选</div>
@@ -2466,8 +2826,13 @@
             $('#aqs_native_key_cancel').on('click.aqs', () => { closeNativeKeyPicker(); describeNativeSync(''); });
             $('#aqs_save').on('click.aqs', () => onSave(false));
             $('#aqs_save_use').on('click.aqs', () => onSave(true));
-            $('#aqs_name, #aqs_url, #aqs_key, #aqs_model, #aqs_group, #aqs_api_format').on('input.aqs change.aqs', () => { formRevision++; });
+            $('#aqs_name, #aqs_url, #aqs_key, #aqs_model, #aqs_group, #aqs_api_format, #aqs_source, #aqs_vertexai_auth_mode, #aqs_vertexai_region').on('input.aqs change.aqs', () => { formRevision++; });
+            $('#aqs_source, #aqs_vertexai_auth_mode').on('change.aqs', syncFormVisibility);
             $('#aqs_url, #aqs_key').on('input.aqs', refreshFormKeyState);
+            $('#aqs_vertexai_model_presets').on('click.aqs', '.aqs-model-preset', function () {
+                const model = String($(this).data('model') || '').trim();
+                if (model) appendModelToInput('#aqs_model', model);
+            });
 
             $('#aqs_key_toggle').on('click.aqs', function () {
                 const field = $('#aqs_key');
@@ -2477,19 +2842,32 @@
             });
             $('#aqs_fill_current').on('click.aqs', () => {
                 const snap = captureNativeApiSnapshot();
-                if (!snap) { $('#aqs_form_hint').text('酒馆当前不是受支持的自定义连接，或未填写地址。'); return; }
+                if (!snap) { $('#aqs_form_hint').text('酒馆当前不是受支持的 Custom 或 Vertex AI 连接，或未填写地址。'); return; }
+                if (snap.source === 'vertexai') {
+                    formRevision++;
+                    $('#aqs_source').val('vertexai');
+                    $('#aqs_vertexai_auth_mode').val(snap.authMode);
+                    $('#aqs_vertexai_region').val(snap.region || '');
+                    syncFormVisibility();
+                    if (!$('#aqs_model').val() && snap.model) $('#aqs_model').val(snap.model);
+                    $('#aqs_form_hint').text('已填入当前 Vertex AI 认证模式、区域与模型（不读取或导出 Service Account JSON / API Key）。');
+                    return;
+                }
                 const formAddress = formUrl();
-                if (formAddress && formAddress !== snap.url) {
+                if ($('#aqs_source').val() === 'custom' && formAddress && formAddress !== snap.url) {
                     $('#aqs_form_hint').text('未覆盖不同地址的草稿；请先清空地址再填入。');
                     return;
                 }
                 formRevision++;
+                $('#aqs_source').val('custom');
                 $('#aqs_url').val(snap.url);
                 $('#aqs_api_format').val(snap.apiFormat);
+                syncFormVisibility();
                 if (!$('#aqs_model').val() && snap.model) $('#aqs_model').val(snap.model);
                 refreshFormKeyState();
                 $('#aqs_form_hint').text('已填入当前地址、接口格式和模型，API Key 不会从酒馆密钥库复制。');
             });
+            syncFormVisibility();
             $('#aqs_cancel_edit').off('click.aqs').on('click.aqs', resetForm);
             $('#aqs_export').off('click.aqs').on('click.aqs', () => exportProfiles());
             $('#aqs_export_full').off('click.aqs').on('click.aqs', () => exportProfiles(true));

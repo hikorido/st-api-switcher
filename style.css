@@ -326,3 +326,42 @@
     :is(#aqs_quick_panel, #aqs_api_embed) .aqs-qp-filters .aqs-btn,
     .aqs-settings select.text_pole { min-height: 44px; }
 }
+
+/* Vertex AI source badges and model quick-picks */
+.aqs-source-badge {
+    font-size: .74em;
+    font-weight: 500;
+    color: var(--aqs-muted);
+    border: 1px solid var(--aqs-border);
+    padding: 1px 6px;
+    border-radius: 6px;
+    white-space: nowrap;
+    flex: none;
+}
+.aqs-qp-name-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+.aqs-qp-source-badge {
+    font-size: .72em;
+    opacity: .9;
+}
+.aqs-model-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 4px;
+}
+:is(.aqs-settings) .aqs-model-preset {
+    font-size: .82em;
+    padding: 3px 8px;
+    min-height: 28px;
+}
+.aqs-sa-hint .aqs-note {
+    margin-top: 0;
+    padding: 6px 8px;
+    border: 1px dashed var(--aqs-border);
+    border-radius: 8px;
+}

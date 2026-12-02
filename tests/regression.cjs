@@ -28,6 +28,8 @@ async function setup(page, { lateWand = false } = {}) {
             profiles: persisted.profiles || profiles, connects: [], lookup: [], requests: [], nextId: 0, suspended: 0,
             validationAttempts: 0, suppressedValidations: 0, automaticValidations: 0,
             secrets: persisted.secrets || [{ id: 'native', value: 'native-test', label: '我的 API 快切备用', active: true }],
+            vertexServiceAccountJson: persisted.vertexServiceAccountJson || '{"type":"service_account","project_id":"fixture-sa"}',
+            vertexApiKey: persisted.vertexApiKey || '',
             nativeWriteId: (persisted.secrets || []).filter(item => String(item.id).startsWith('native-written-')).length,
             rotations: [], persistedProfiles: null, secretStateRefreshes: 0,
         };
@@ -63,7 +65,7 @@ async function setup(page, { lateWand = false } = {}) {
             eventSource.emit('secret_rotated', key);
         };
         window.toastr = new Proxy({}, { get: (_, level) => (message) => { state.lastToast = { level, message }; } });
-        const source = $('<select id="chat_completion_source"><option value="openai">OpenAI</option><option value="custom">OpenAI Chat Completions</option><option value="custom_openai_responses">OpenAI Responses</option><option value="custom_claude_messages">Claude Messages</option><option value="custom_gemini_generate_content">Gemini Generate Content</option><option value="custom_gemini_interactions">Gemini Interactions</option></select>');
+        const source = $('<select id="chat_completion_source"><option value="openai">OpenAI</option><option value="vertexai">Google Vertex AI</option><option value="custom">OpenAI Chat Completions</option><option value="custom_openai_responses">OpenAI Responses</option><option value="custom_claude_messages">Claude Messages</option><option value="custom_gemini_generate_content">Gemini Generate Content</option><option value="custom_gemini_interactions">Gemini Interactions</option></select>');
         const formatBySource = {
             custom: 'openai_compat',
             custom_openai_responses: 'openai_responses',
@@ -72,6 +74,7 @@ async function setup(page, { lateWand = false } = {}) {
             custom_gemini_interactions: 'gemini_interactions',
         };
         const controls = $('<div><input id="custom_api_url_text"><input id="custom_model_id"><input id="api_key_custom" type="password"></div>');
+        const vertexControls = $('<div><select id="vertexai_auth_mode"><option value="service_account">Service Account</option><option value="express">Express Mode</option></select><input id="vertexai_region"><select id="model_vertexai_select"><option value="gemini-2.0-flash">gemini-2.0-flash</option></select><input id="api_key_vertexai" type="password"></div>');
         const button = $('<button id="api_button_openai">Connect</button>');
         const connect = function (event) {
             event.stopPropagation();
@@ -103,14 +106,19 @@ async function setup(page, { lateWand = false } = {}) {
         button.on('click', connect);
         source.on('change', () => {
             controls.detach();
+            vertexControls.detach();
             const selectedSource = String(source.val() || '');
             if (formatBySource[selectedSource]) button.before(controls);
+            else if (selectedSource === 'vertexai') button.before(vertexControls);
             context.chatCompletionSettings = {
                 ...context.chatCompletionSettings,
                 chat_completion_source: selectedSource.startsWith('custom') ? 'custom' : selectedSource,
                 custom_api_format: formatBySource[selectedSource] || 'openai_compat',
                 custom_url: String($('#custom_api_url_text').val() || ''),
                 custom_model: String($('#custom_model_id').val() || ''),
+                vertexai_auth_mode: String($('#vertexai_auth_mode').val() || 'service_account'),
+                vertexai_region: String($('#vertexai_region').val() || ''),
+                vertexai_model: String($('#model_vertexai_select').val() || ''),
             };
             state.validationAttempts++;
             if (state.suspended) state.suppressedValidations++;
@@ -118,10 +126,12 @@ async function setup(page, { lateWand = false } = {}) {
         });
         $('#main_api').on('change', function () {
             context.mainApi = this.value;
-            source.detach(); button.detach(); controls.detach();
+            source.detach(); button.detach(); controls.detach(); vertexControls.detach();
             if (this.value === 'openai') {
                 $('#connector').append(source, button);
-                if (formatBySource[String(source.val() || '')]) button.before(controls);
+                const selectedSource = String(source.val() || '');
+                if (formatBySource[selectedSource]) button.before(controls);
+                else if (selectedSource === 'vertexai') button.before(vertexControls);
             }
         });
         const original = window.fetch;
@@ -133,10 +143,25 @@ async function setup(page, { lateWand = false } = {}) {
             state.requests.push(url);
             if (url.endsWith('/secrets/read')) {
                 if (state.delaySecretRead) await new Promise(resolve => { state.secretReadPending = resolve; });
-                return json({ api_key_custom: state.secrets });
+                return json({
+                    api_key_custom: state.secrets,
+                    api_key_vertexai: Boolean(state.vertexApiKey),
+                    vertexai_service_account_json: Boolean(state.vertexServiceAccountJson),
+                });
             }
             if (url.endsWith('/secrets/write')) {
                 if (state.failWrite) return json({ error: true }, 503);
+                if (body.key === 'vertexai_service_account_json') {
+                    throw Error('Forbidden: vertexai_service_account_json must never be written');
+                }
+                if (body.key === 'api_key_vertexai') {
+                    state.vertexApiKey = body.value;
+                    localStorage.setItem('aqs-regression-state', JSON.stringify({
+                        profiles: state.profiles, secrets: state.secrets,
+                        vertexServiceAccountJson: state.vertexServiceAccountJson, vertexApiKey: state.vertexApiKey,
+                    }));
+                    return json({ ok: true });
+                }
                 for (const entry of state.secrets) entry.active = false;
                 const id = 'fixture-' + ++state.nextId;
                 state.secrets.push({ id, value: body.value, label: body.label, active: true });
@@ -937,6 +962,72 @@ const scenarios = {
         await wait(page, () => testState.profiles.find(p => p.name === 'Alpha').url === 'https://unbound.invalid/v1');
         assert.equal(await page.evaluate(() => testState.profiles.find(p => p.name === 'Alpha').nativeKeyId), '');
     },
+    async vertexSwitching(page) {
+        // 1) Create Vertex AI (Service Account) profile via UI form
+        await page.locator('#aqs_source').selectOption('vertexai');
+        assert.equal(await page.locator('#aqs_url_field').isVisible(), false);
+        assert.equal(await page.locator('#aqs_key_field').isVisible(), false);
+        assert.equal(await page.locator('#aqs_vertexai_sa_hint').isVisible(), true);
+        await page.locator('#aqs_name').fill('Vertex SA Pro');
+        await page.locator('#aqs_vertexai_region').fill('global');
+        await page.locator('#aqs_model').fill('gemini-2.5-pro');
+        await activate(page.locator('#aqs_save'));
+        await wait(page, () => testState.profiles.some(p => p.name === 'Vertex SA Pro' && p.source === 'vertexai'));
+
+        // 2) Create Vertex AI (Express Mode) profile via UI form
+        await page.locator('#aqs_source').selectOption('vertexai');
+        await page.locator('#aqs_vertexai_auth_mode').selectOption('express');
+        assert.equal(await page.locator('#aqs_key_field').isVisible(), true);
+        await page.locator('#aqs_name').fill('Vertex Express Flash');
+        await page.locator('#aqs_key').fill('AQ.Ab8TestExpressKey');
+        await page.locator('#aqs_vertexai_region').fill('us-central1');
+        await page.locator('#aqs_model').fill('gemini-2.5-flash');
+        await activate(page.locator('#aqs_save'));
+        await wait(page, () => testState.profiles.some(p => p.name === 'Vertex Express Flash' && p.authMode === 'express'));
+
+        // Verify badges are rendered
+        assert.ok(await page.locator('#aqs_profile_list .aqs-card', { hasText: 'Vertex SA Pro' }).locator('.aqs-source-badge').innerText() === '[Vertex · JSON]');
+        assert.ok(await page.locator('#aqs_profile_list .aqs-card', { hasText: 'Vertex Express Flash' }).locator('.aqs-source-badge').innerText() === '[Vertex · Key]');
+
+        // 3) Switch to Vertex SA Pro -> custom model option created, SA JSON untouched, no Express key written
+        const saCard = page.locator('#aqs_profile_list .aqs-card', { hasText: 'Vertex SA Pro' });
+        await activate(saCard.getByRole('button', { name: '使用' }));
+        await wait(page, () => testState.context.chatCompletionSettings.chat_completion_source === 'vertexai'
+            && testState.context.chatCompletionSettings.vertexai_model === 'gemini-2.5-pro');
+        assert.deepEqual(await page.evaluate(() => ({
+            auth: testState.context.chatCompletionSettings.vertexai_auth_mode,
+            region: testState.context.chatCompletionSettings.vertexai_region,
+            sa: testState.vertexServiceAccountJson,
+            vk: testState.vertexApiKey,
+        })), {
+            auth: 'service_account',
+            region: 'global',
+            sa: '{"type":"service_account","project_id":"fixture-sa"}',
+            vk: '',
+        });
+
+        // 4) Switch to Vertex Express Flash -> writes api_key_vertexai, SA JSON still untouched
+        const expressCard = page.locator('#aqs_profile_list .aqs-card', { hasText: 'Vertex Express Flash' });
+        await activate(expressCard.getByRole('button', { name: '使用' }));
+        await wait(page, () => testState.vertexApiKey === 'AQ.Ab8TestExpressKey'
+            && testState.context.chatCompletionSettings.vertexai_model === 'gemini-2.5-flash');
+        assert.equal(await page.evaluate(() => testState.vertexServiceAccountJson), '{"type":"service_account","project_id":"fixture-sa"}');
+
+        // 5) Switch back to Custom (Alpha) and reload -> all profiles & SA JSON preserved
+        await switchAndWait(page, 'Alpha', 1);
+        assert.equal(await page.evaluate(() => testState.vertexServiceAccountJson), '{"type":"service_account","project_id":"fixture-sa"}');
+        await page.reload();
+        await setup(page);
+        assert.deepEqual(await page.evaluate(() => ({
+            saProfile: testState.profiles.find(p => p.name === 'Vertex SA Pro')?.authMode,
+            exProfile: testState.profiles.find(p => p.name === 'Vertex Express Flash')?.key,
+            saJson: testState.vertexServiceAccountJson,
+        })), {
+            saProfile: 'service_account',
+            exProfile: 'AQ.Ab8TestExpressKey',
+            saJson: '{"type":"service_account","project_id":"fixture-sa"}',
+        });
+    },
 };
 
 async function main() {
@@ -971,7 +1062,15 @@ async function main() {
                     const url = new URL(route.request().url());
                     if (url.pathname === '/scripts/secrets.js') return route.fulfill({
                         contentType: 'text/javascript',
-                    body: `export async function rotateSecret(key, id) {
+                    body: `export const SECRET_KEYS = { CUSTOM: 'api_key_custom', VERTEXAI: 'api_key_vertexai', VERTEXAI_SERVICE_ACCOUNT: 'vertexai_service_account_json' };
+                    export async function writeSecret(key, value) {
+                        const response = await fetch('/api/secrets/write', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key, value }) });
+                        if (!response.ok) throw new Error('Could not write secret');
+                        testState.secretStateRefreshes++;
+                        testState.context.eventSource.emit('secret_written', key);
+                    }
+                    export async function readSecretState() { testState.secretStateRefreshes++; }
+                    export async function rotateSecret(key, id) {
                         const response = await fetch('/api/secrets/rotate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key, id }) });
                         if (!response.ok) throw new Error('Could not switch API key');
                         await fetch('/api/secrets/read', { method: 'POST' });
