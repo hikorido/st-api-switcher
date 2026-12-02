@@ -1,0 +1,104 @@
+name: Watch Upstream Updates
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-upstream:
+    runs-on: ubuntu-latest
+    env:
+      UPSTREAM_REPO: https://github.com/idx425/st-api-switcher.git
+      UPSTREAM_BRANCH: main
+
+    steps:
+      - name: Checkout origin
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch upstream
+        id: fetch
+        run: |
+          git fetch "$UPSTREAM_REPO" "$UPSTREAM_BRANCH"
+          UPSTREAM_SHA=$(git rev-parse FETCH_HEAD)
+          echo "sha=$UPSTREAM_SHA" >> "$GITHUB_OUTPUT"
+
+          if git merge-base --is-ancestor "$UPSTREAM_SHA" HEAD; then
+            echo "has_updates=false" >> "$GITHUB_OUTPUT"
+          else
+            AHEAD_COUNT=$(git rev-list --count HEAD..FETCH_HEAD)
+            echo "has_updates=true" >> "$GITHUB_OUTPUT"
+            echo "ahead_count=$AHEAD_COUNT" >> "$GITHUB_OUTPUT"
+
+            COMMITS=$(git log --format='- `%h` %s (%an)' -n 10 HEAD..FETCH_HEAD)
+            {
+              echo "commits<<EOF"
+              echo "$COMMITS"
+              echo "EOF"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check notification cache
+        id: cache
+        if: steps.fetch.outputs.has_updates == 'true'
+        uses: actions/cache@v4
+        with:
+          path: .upstream_notified
+          key: upstream-notified-${{ steps.fetch.outputs.sha }}
+
+      - name: Notify Discord
+        if: steps.fetch.outputs.has_updates == 'true' && steps.cache.outputs.cache-hit != 'true'
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          UPSTREAM_SHA: ${{ steps.fetch.outputs.sha }}
+          AHEAD_COUNT: ${{ steps.fetch.outputs.ahead_count }}
+          COMMITS: ${{ steps.fetch.outputs.commits }}
+        run: |
+          if [ -z "$DISCORD_WEBHOOK" ]; then
+            echo "DISCORD_WEBHOOK secret is not set" >&2
+            exit 1
+          fi
+
+          node -e '
+            const webhook = process.env.DISCORD_WEBHOOK;
+            const sha = process.env.UPSTREAM_SHA.slice(0, 7);
+            const count = process.env.AHEAD_COUNT;
+            const commits = process.env.COMMITS || "";
+            const repo = process.env.GITHUB_REPOSITORY;
+            const compareUrl = `https://github.com/${repo}/compare/main...idx425:main`;
+
+            const payload = {
+              embeds: [{
+                title: `🔔 Upstream 有新更新（领先 ${count} 个提交）`,
+                url: compareUrl,
+                color: 0x5865F2,
+                description: commits.slice(0, 3500) || `最新提交: \`${sha}\``,
+                fields: [
+                  { name: "Upstream", value: "[idx425/st-api-switcher](https://github.com/idx425/st-api-switcher)", inline: true },
+                  { name: "最新提交", value: `\`${sha}\``, inline: true }
+                ],
+                timestamp: new Date().toISOString()
+              }]
+            };
+
+            fetch(webhook, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(payload)
+            }).then(async (res) => {
+              if (!res.ok) {
+                console.error("Discord webhook failed:", res.status, await res.text());
+                process.exit(1);
+              }
+            }).catch((err) => {
+              console.error(err);
+              process.exit(1);
+            });
+          '
+
+          echo "$UPSTREAM_SHA" > .upstream_notified
