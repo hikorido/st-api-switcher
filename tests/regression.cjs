@@ -74,7 +74,7 @@ async function setup(page, { lateWand = false } = {}) {
             custom_gemini_interactions: 'gemini_interactions',
         };
         const controls = $('<div><input id="custom_api_url_text"><input id="custom_model_id"><input id="api_key_custom" type="password"></div>');
-        const vertexControls = $('<div><select id="vertexai_auth_mode"><option value="service_account">Service Account</option><option value="express">Express Mode</option></select><input id="vertexai_region"><select id="model_vertexai_select"><option value="gemini-2.0-flash">gemini-2.0-flash</option></select><input id="api_key_vertexai" type="password"></div>');
+        const vertexControls = $('<div><select id="vertexai_auth_mode"><option value="full">Full Version (Service Account)</option><option value="express">Express Mode</option></select><input id="vertexai_region"><select id="model_vertexai_select"><option value="gemini-2.0-flash">gemini-2.0-flash</option></select><input id="api_key_vertexai" type="password"></div>');
         const button = $('<button id="api_button_openai">Connect</button>');
         const connect = function (event) {
             event.stopPropagation();
@@ -116,7 +116,7 @@ async function setup(page, { lateWand = false } = {}) {
                 custom_api_format: formatBySource[selectedSource] || 'openai_compat',
                 custom_url: String($('#custom_api_url_text').val() || ''),
                 custom_model: String($('#custom_model_id').val() || ''),
-                vertexai_auth_mode: String($('#vertexai_auth_mode').val() || 'service_account'),
+                vertexai_auth_mode: String($('#vertexai_auth_mode').val() || 'full'),
                 vertexai_region: String($('#vertexai_region').val() || ''),
                 vertexai_model: String($('#model_vertexai_select').val() || ''),
             };
@@ -996,11 +996,13 @@ const scenarios = {
             && testState.context.chatCompletionSettings.vertexai_model === 'gemini-2.5-pro');
         assert.deepEqual(await page.evaluate(() => ({
             auth: testState.context.chatCompletionSettings.vertexai_auth_mode,
+            domAuth: $('#vertexai_auth_mode').val(),
             region: testState.context.chatCompletionSettings.vertexai_region,
             sa: testState.vertexServiceAccountJson,
             vk: testState.vertexApiKey,
         })), {
-            auth: 'service_account',
+            auth: 'full',
+            domAuth: 'full',
             region: 'global',
             sa: '{"type":"service_account","project_id":"fixture-sa"}',
             vk: '',
@@ -1023,7 +1025,7 @@ const scenarios = {
             exProfile: testState.profiles.find(p => p.name === 'Vertex Express Flash')?.key,
             saJson: testState.vertexServiceAccountJson,
         })), {
-            saProfile: 'service_account',
+            saProfile: 'full',
             exProfile: 'AQ.Ab8TestExpressKey',
             saJson: '{"type":"service_account","project_id":"fixture-sa"}',
         });

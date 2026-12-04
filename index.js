@@ -24,7 +24,7 @@
     const DEFAULT_CUSTOM_FORMAT = CUSTOM_FORMATS[0].value;
     const formatInfo = (value) => CUSTOM_FORMATS.find((item) => item.value === value) || CUSTOM_FORMATS[0];
     const PROFILE_SOURCES = Object.freeze(['custom', 'vertexai']);
-    const VERTEX_AUTH_MODES = Object.freeze(['service_account', 'express']);
+    const VERTEX_AUTH_MODES = Object.freeze(['full', 'express']);
     const COMMON_VERTEX_MODELS = Object.freeze([
         'gemini-2.5-pro',
         'gemini-2.5-flash',
@@ -32,7 +32,7 @@
         'gemini-2.0-flash',
     ]);
     const normalizeSource = (value) => (value === 'vertexai' ? 'vertexai' : 'custom');
-    const normalizeVertexAuthMode = (value) => (value === 'express' ? 'express' : 'service_account');
+    const normalizeVertexAuthMode = (value) => (value === 'express' ? 'express' : 'full');
     const normalizeRegion = (value) => String(value || '').trim();
 
     function getCtx() {
@@ -96,7 +96,7 @@
             .filter((p) => p && typeof p === 'object')
             .map((p) => {
                 const source = normalizeSource(p.source);
-                const authMode = source === 'vertexai' ? normalizeVertexAuthMode(p.authMode) : 'service_account';
+                const authMode = source === 'vertexai' ? normalizeVertexAuthMode(p.authMode) : 'full';
                 const region = source === 'vertexai' ? normalizeRegion(p.region) : '';
                 const models = splitModelValues(p.model, p.models);
                 const model = models[0] || '';
@@ -477,16 +477,25 @@
                         await waitForElement('#vertexai_auth_mode, #model_vertexai_select');
 
                         const $authSelect = $('#vertexai_auth_mode');
+                        let appliedAuthMode = authMode;
                         if ($authSelect.length) {
-                            setSelectValueIfNeeded('#vertexai_auth_mode', authMode);
+                            const options = $authSelect.find('option').toArray().map((opt) => String(opt.value));
+                            if (!options.includes(appliedAuthMode) && appliedAuthMode === 'full' && options.includes('service_account')) {
+                                appliedAuthMode = 'service_account';
+                            }
+                            setSelectValueIfNeeded('#vertexai_auth_mode', appliedAuthMode);
                         } else {
-                            const $authRadio = $(`input[name="vertexai_auth_mode"][value="${authMode}"]`);
+                            let $authRadio = $(`input[name="vertexai_auth_mode"][value="${appliedAuthMode}"]`);
+                            if (!$authRadio.length && appliedAuthMode === 'full') {
+                                $authRadio = $('input[name="vertexai_auth_mode"][value="service_account"]');
+                                if ($authRadio.length) appliedAuthMode = 'service_account';
+                            }
                             if ($authRadio.length && !$authRadio.prop('checked')) {
                                 $authRadio.prop('checked', true).trigger('change');
                             }
                         }
                         if (ctx.chatCompletionSettings) {
-                            ctx.chatCompletionSettings.vertexai_auth_mode = authMode;
+                            ctx.chatCompletionSettings.vertexai_auth_mode = appliedAuthMode;
                         }
 
                         // 严禁写入或清空 vertexai_service_account_json；仅 Express Mode 写入 api_key_vertexai
@@ -1199,7 +1208,7 @@
             if (models.length > 1) $('<span class="aqs-chip aqs-chip-dim"></span>').text(models.length + ' 个模型').appendTo(meta);
             if (isVertex) {
                 $('<span class="aqs-chip aqs-chip-dim"></span>').text(
-                    authMode === 'service_account'
+                    authMode === 'full'
                         ? '复用酒馆 JSON 凭证'
                         : (p.key ? '已保存 Express Key' : '待补 Express Key')
                 ).appendTo(meta);
@@ -1545,7 +1554,7 @@
             formRevision++;
             editingId = null;
             $('#aqs_source').val('custom');
-            $('#aqs_vertexai_auth_mode').val('service_account');
+            $('#aqs_vertexai_auth_mode').val('full');
             $('#aqs_name, #aqs_url, #aqs_key, #aqs_model, #aqs_vertexai_region').val('');
             $('#aqs_key').attr('type', 'password').attr('placeholder', '输入站点密钥');
             $('#aqs_key_toggle').attr('aria-pressed', 'false').text('显示').prop('disabled', false);
@@ -1639,7 +1648,7 @@
                 edits = {
                     name,
                     source: 'custom',
-                    authMode: 'service_account',
+                    authMode: 'full',
                     region: '',
                     url,
                     key,
@@ -1746,7 +1755,7 @@
                             clean = {
                                 name: String(item.name || '').trim(),
                                 source: 'custom',
-                                authMode: 'service_account',
+                                authMode: 'full',
                                 region: '',
                                 url: normUrl(item.url),
                                 model: models[0] || '',
@@ -2746,7 +2755,7 @@
                       <label class="aqs-field aqs-field-wide"><span>API 来源 / Source</span><select id="aqs_source" class="text_pole"><option value="custom">Custom (OpenAI-compatible)</option><option value="vertexai">Google Vertex AI</option></select></label>
                       <label id="aqs_url_field" class="aqs-field aqs-field-wide"><span>API 地址</span><input id="aqs_url" class="text_pole" type="text" inputmode="url" placeholder="https://example.com/v1" autocomplete="off" spellcheck="false" required></label>
                       <label id="aqs_api_format_field" class="aqs-field"><span>接口格式</span><select id="aqs_api_format" class="text_pole">${CUSTOM_FORMATS.map((item) => `<option value="${item.value}">${item.label}</option>`).join('')}</select></label>
-                      <label id="aqs_vertexai_auth_field" class="aqs-field" style="display:none;"><span>认证模式 / Auth Mode</span><select id="aqs_vertexai_auth_mode" class="text_pole"><option value="service_account">Service Account (使用酒馆已有 JSON)</option><option value="express">Express Mode (API Key)</option></select></label>
+                      <label id="aqs_vertexai_auth_field" class="aqs-field" style="display:none;"><span>认证模式 / Auth Mode</span><select id="aqs_vertexai_auth_mode" class="text_pole"><option value="full">Full Version (Service Account, 使用酒馆已有 JSON)</option><option value="express">Express Mode (API Key)</option></select></label>
                       <label id="aqs_vertexai_region_field" class="aqs-field" style="display:none;"><span>区域 Region <small>可选</small></span><input id="aqs_vertexai_region" class="text_pole" type="text" list="aqs_vertexai_region_list" placeholder="例如 global 或 us-central1，留空保持当前" autocomplete="off" spellcheck="false"><datalist id="aqs_vertexai_region_list"><option value="global"></option><option value="us-central1"></option><option value="us-east5"></option><option value="europe-west1"></option><option value="asia-southeast1"></option></datalist></label>
                       <label class="aqs-field"><span>站点名称 <small>可选</small></span><input id="aqs_name" class="text_pole" type="text" placeholder="留空则用域名" autocomplete="off"></label>
                       <div id="aqs_key_field" class="aqs-field"><label for="aqs_key">API Key <small>按站点要求填写</small></label>
