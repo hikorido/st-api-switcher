@@ -805,7 +805,7 @@ const scenarios = {
     async groupScroll(page) {
         const group = page.locator('#aqs_profile_list .aqs-group-head').first();
         const scroller = page.locator('.aqs-settings-scroll');
-        await scroller.evaluate(el => { el.style.maxHeight = '175px'; });
+        await scroller.evaluate(el => { el.style.maxHeight = '110px'; });
         await group.scrollIntoViewIfNeeded();
         const before = await scroller.evaluate(el => el.scrollTop);
         assert.ok(before > 0);

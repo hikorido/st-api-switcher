@@ -271,6 +271,11 @@
         }
 
         const profileModels = (p) => splitModelValues(p && p.model, p && p.models);
+        const ICON_SVG = Object.freeze({
+            plug: '<svg class="aqs-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a6 6 0 0 1-12 0V8Z"/></svg>',
+            cols2: '<svg class="aqs-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="7" height="7" rx="1.5"/><rect x="14" y="4" width="7" height="7" rx="1.5"/><rect x="3" y="13" width="7" height="7" rx="1.5"/><rect x="14" y="13" width="7" height="7" rx="1.5"/></svg>',
+            cols1: '<svg class="aqs-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg>',
+        });
         const FORMAT_SHORT = Object.freeze({
             openai_responses: 'Responses', claude_messages: 'Claude',
             gemini_generate_content: 'Gemini', gemini_interactions: 'Gemini·Interactions',
@@ -1020,7 +1025,7 @@
                 list.empty();
                 const box = $('<div class="aqs-empty aqs-modal-error"></div>');
                 box.append($('<div></div>').text(String(msg || '获取失败')));
-                $('<button type="button" class="menu_button aqs-btn aqs-btn-primary" style="margin-top:12px;">重试</button>')
+                $('<button type="button" class="aqs-btn aqs-btn-primary" style="margin-top:12px;">重试</button>')
                     .on('click', () => {
                         list.html('<div class="aqs-modal-loading"><i class="fa-solid fa-circle-notch fa-spin"></i>&nbsp; 正在获取模型…</div>');
                         relayout();
@@ -1944,7 +1949,7 @@
                 if (p.favorite) $('<span class="aqs-qp-favorite" aria-hidden="true">★</span>').appendTo(item);
                 if (models.length) {
                     $('<span class="aqs-qp-model"></span>')
-                        .text(models[0])
+                        .text(p.id === activeId && activeModel ? activeModel : models[0])
                         .attr('title', models.join('\n'))
                         .appendTo(main);
                 }
@@ -1960,15 +1965,17 @@
                     });
                 } else {
                     item.attr('title', models[0] ? (p.name + ' · ' + models[0]) : p.name);
-                    $('<i class="fa-solid fa-plug" aria-hidden="true"></i>').appendTo(item);
                     bindQpClick(item, async () => applyProfile(p, models[0] || undefined));
                 }
-                const row = $('<div class="aqs-quick-site"></div>').attr('data-profile-id', p.id).append(item).appendTo($root);
-                if (multi) {
-                    const use = $('<button type="button" class="aqs-btn aqs-quick-use"><i class="fa-solid fa-plug" aria-hidden="true"></i></button>')
-                        .attr({ 'aria-label': '使用默认模型：' + p.name, title: '使用默认模型' }).appendTo(row);
-                    bindQpClick(use, async () => applyProfile(p));
-                }
+                const row = $('<div class="aqs-quick-site"></div>')
+                    .attr('data-profile-id', p.id)
+                    .append(item)
+                    .appendTo($root);
+                const use = $('<button type="button" class="aqs-btn aqs-quick-use"></button>')
+                    .html(ICON_SVG.plug)
+                    .attr({ 'aria-label': '使用默认模型：' + p.name, title: '切到默认模型' })
+                    .appendTo(row);
+                bindQpClick(use, async () => applyProfile(p, models[0] || undefined));
 
                 if (multi && !folded) {
                     const modelList = $('<div class="aqs-qp-model-list"></div>').attr('data-cols', settings.quickModelCols);
@@ -2195,7 +2202,7 @@
                             layoutQuickPanel(document.getElementById('aqs_wand_btn'));
                         }).appendTo(filters);
                 }
-                $('<button type="button" class="aqs-btn aqs-cols-toggle"><i class="fa-solid" aria-hidden="true"></i></button>')
+                $('<button type="button" class="aqs-btn aqs-cols-toggle"></button>')
                     .on('click', () => {
                         settings.quickModelCols = settings.quickModelCols === 1 ? 2 : 1;
                         save();
@@ -2218,8 +2225,9 @@
         function syncColumnToggle() {
             const single = settings.quickModelCols === 1;
             const label = single ? '切换到双列' : '切换到单列';
-            $('.aqs-cols-toggle').attr({ 'aria-label': label, title: label, 'aria-pressed': String(single) })
-                .find('i').toggleClass('fa-table-cells-large', !single).toggleClass('fa-list', single);
+            $('.aqs-cols-toggle')
+                .attr({ 'aria-label': label, title: label, 'aria-pressed': String(single) })
+                .html(single ? ICON_SVG.cols2 : ICON_SVG.cols1);
         }
 
         function addQuickSearch(header, surface) {
@@ -2296,17 +2304,15 @@
 
         function sizeDrawerSurfaces() {
             const { vh } = viewportSize();
-            for (const [selector, ratio] of [['.aqs-settings-layout', .76], ['#aqs_api_embed', .60]]) {
-                const surface = document.querySelector(selector);
-                if (!surface) continue;
-                let available = vh * ratio;
-                for (let host = surface.parentElement; host && host !== document.body; host = host.parentElement) {
-                    if (host.clientHeight && /^(auto|scroll|hidden)$/.test(getComputedStyle(host).overflowY)) {
-                        available = Math.min(available, host.clientHeight);
-                    }
+            const surface = document.querySelector('#aqs_api_embed');
+            if (!surface) return;
+            let available = vh * 0.60;
+            for (let host = surface.parentElement; host && host !== document.body; host = host.parentElement) {
+                if (host.clientHeight && /^(auto|scroll|hidden)$/.test(getComputedStyle(host).overflowY)) {
+                    available = Math.min(available, host.clientHeight);
                 }
-                surface.style.setProperty('--aqs-available-height', Math.max(100, available) + 'px');
             }
+            surface.style.setProperty('--aqs-available-height', Math.max(100, available) + 'px');
         }
 
         function ensureApiEmbed() {
