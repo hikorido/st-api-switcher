@@ -57,6 +57,21 @@
         }
         const settings = ctx.extensionSettings[MODULE];
         const save = () => ctx.saveSettingsDebounced();
+        const themeRoots = '.aqs-settings, #aqs_api_embed, #aqs_quick_panel, #aqs_model_modal, .aqs-card-popover';
+        settings.theme = settings.theme === 'dark' ? 'dark' : 'light';
+        settings.quickModelCols = settings.quickModelCols === 1 ? 1 : 2;
+
+        function applyTheme(roots = $(themeRoots)) {
+            roots.attr('data-aqs-theme', settings.theme);
+            const dark = settings.theme === 'dark';
+            const label = dark ? '切换至浅色主题' : '切换至深色主题';
+            roots.find('#aqs_theme_toggle').attr({
+                'aria-label': label,
+                'aria-pressed': String(dark),
+                title: label,
+            }).find('i').toggleClass('fa-sun', dark).toggleClass('fa-moon', !dark);
+        }
+
         const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
         function uniqStrings(items) {
             const out = [];
@@ -83,10 +98,6 @@
         if (!Array.isArray(settings.secretIds)) settings.secretIds = [];
         settings.secretIds = uniqStrings(settings.secretIds);
         if (typeof settings.autoSyncNative !== 'boolean') settings.autoSyncNative = true;
-        if (!settings.pages || typeof settings.pages !== 'object') settings.pages = {};
-        if (!settings.pages.list || typeof settings.pages.list !== 'object') settings.pages.list = {};
-        if (typeof settings.pages.embed !== 'number' || settings.pages.embed < 0) settings.pages.embed = 0;
-        if (typeof settings.pages.quick !== 'number' || settings.pages.quick < 0) settings.pages.quick = 0;
         if (!Array.isArray(settings.recentProfiles)) settings.recentProfiles = [];
         settings.recentProfiles = uniqStrings(settings.recentProfiles);
         if (!['all', 'recent', 'favorites'].includes(settings.quickFilter)) settings.quickFilter = 'all';
@@ -239,7 +250,6 @@
             return matchesModel.length === 1 ? matchesModel[0] : null;
         }
         let activeProfileId = null;
-        const isActive = (p) => currentProfile()?.id === p.id;
         function profileFilterList() {
             const byId = new Map(settings.profiles.map((p) => [p.id, p]));
             if (settings.quickFilter === 'favorites') return orderedProfiles().filter((p) => p.favorite);
@@ -277,7 +287,6 @@
                 || profileModels(p).some((m) => m.toLowerCase().includes(q))
                 || (p.group || '').toLowerCase().includes(q);
         };
-        const isActiveChoice = (p, model) => isActive(p) && String(model || '') === currentModel();
 
         function setSelectValueIfNeeded(selector, value) {
             const $el = $(selector);
@@ -891,7 +900,7 @@
         function viewportSize() {
             const viewport = window.visualViewport;
             return viewport?.width > 0 && viewport?.height > 0
-                ? { vw: viewport.width, vh: viewport.height, x: viewport.offsetLeft, y: viewport.offsetTop }
+                ? { vw: Math.min(viewport.width, window.innerWidth), vh: Math.min(viewport.height, window.innerHeight), x: viewport.offsetLeft, y: viewport.offsetTop }
                 : { vw: window.innerWidth, vh: window.innerHeight, x: 0, y: 0 };
         }
 
@@ -905,9 +914,9 @@
 
         let closeModelPicker;
 
-        function openModelPicker(url, key, onPick, nativeKeyId, apiFormat = DEFAULT_CUSTOM_FORMAT) {
+        function openModelPicker({ source, url, key, nativeKeyId, apiFormat, currentModels, defaultModel, isCurrent, onConfirm }) {
             url = normUrl(url);
-            if (!validApiUrl(url)) { toastr.warning('请填写有效的 HTTP(S) API 基础地址'); return; }
+            if (source !== 'vertexai' && !validApiUrl(url)) { toastr.warning('请填写有效的 HTTP(S) API 基础地址'); return; }
 
             closeModelPicker?.();
             const request = new AbortController();
@@ -919,13 +928,21 @@
                       <span>选择模型</span>
                       <button type="button" class="aqs-modal-close" aria-label="关闭"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
                     </div>
-                    <input class="text_pole aqs-modal-filter" placeholder="搜索模型…">
+                    <input class="text_pole aqs-modal-filter" type="search" aria-label="搜索模型" placeholder="搜索模型…">
+                    <div class="aqs-modal-actions" role="group" aria-label="模型筛选">
+                      <button type="button" class="aqs-btn aqs-modal-all">全部</button>
+                      <button type="button" class="aqs-btn aqs-modal-selected">已选</button>
+                      <button type="button" class="aqs-btn aqs-modal-select-all">全选</button>
+                      <button type="button" class="aqs-btn aqs-modal-clear">清空</button>
+                      <button type="button" class="aqs-btn aqs-btn-primary aqs-modal-confirm" disabled>确认</button>
+                    </div>
                     <div class="aqs-modal-list">
                       <div class="aqs-modal-loading"><i class="fa-solid fa-circle-notch fa-spin"></i>&nbsp; 正在获取模型…</div>
                     </div>
                   </div>
                 </div>`);
             // 挂到 <html>，避开 body 内 transform/overflow 把 fixed 算歪
+            applyTheme(overlay);
             $(document.documentElement).append(overlay);
             if (!window.matchMedia('(pointer: coarse)').matches) overlay.find('.aqs-modal-filter')[0].focus({ preventScroll: true });
             const host = overlay[0];
@@ -967,6 +984,7 @@
                 e.stopPropagation();
                 if (e.type === 'click' && e.target === host) close();
             });
+            overlay.on('keydown keyup', (event) => event.stopPropagation());
             overlay.find('.aqs-modal-close').on('click', close);
             const onKey = (e) => {
                 if (e.key !== 'Escape') return;
@@ -993,54 +1011,93 @@
                 relayout();
             };
 
+            const selected = new Set(currentModels);
+            let preferred = selected.has(defaultModel) ? defaultModel : selected.values().next().value;
+            let selectedOnly = false;
+            const rows = new Map();
+            const filter = overlay.find('.aqs-modal-filter');
+            const all = overlay.find('.aqs-modal-all');
+            const selectedTab = overlay.find('.aqs-modal-selected');
+            const selectAll = overlay.find('.aqs-modal-select-all');
+            const clear = overlay.find('.aqs-modal-clear');
+            const confirm = overlay.find('.aqs-modal-confirm');
+            const empty = $('<div class="aqs-empty">没有匹配的模型</div>');
+            const visibleModels = () => {
+                const query = filter.val().trim().toLowerCase();
+                return [...rows.keys()].filter(model => (!selectedOnly || selected.has(model)) && model.toLowerCase().includes(query));
+            };
+
+            function renderSelection() {
+                if (!selected.has(preferred)) preferred = selected.values().next().value;
+                const visible = new Set(visibleModels());
+                for (const [model, { row, input, makeDefault }] of rows) {
+                    const isDefault = model === preferred;
+                    row.prop('hidden', !visible.has(model));
+                    input.prop('checked', selected.has(model));
+                    makeDefault.text(isDefault ? '默认' : '设默认').attr('aria-pressed', String(isDefault));
+                }
+                empty.prop('hidden', visible.size > 0);
+                all.attr('aria-pressed', String(!selectedOnly));
+                selectedTab.attr('aria-pressed', String(selectedOnly)).text('已选 (' + selected.size + ')');
+                selectAll.prop('disabled', ![...visible].some(model => !selected.has(model)));
+                clear.prop('disabled', ![...visible].some(model => selected.has(model)));
+                confirm.prop('disabled', !rows.size || !selected.size);
+            }
+
+            function showModels(models) {
+                if (isClosed) return;
+                const upstream = new Set(models);
+                const manual = currentModels.filter(model => !upstream.has(model));
+                const fragment = document.createDocumentFragment();
+                for (const model of uniqStrings([...manual, ...models])) {
+                    const row = $('<div class="aqs-modal-item"></div>');
+                    const label = $('<label class="aqs-modal-choice"></label>').appendTo(row);
+                    const input = $('<input type="checkbox">').attr('aria-label', model).appendTo(label);
+                    $('<span></span>').text(model).appendTo(label);
+                    if (!upstream.has(model)) $('<span class="aqs-chip">手动保留</span>').appendTo(label);
+                    const makeDefault = $('<button type="button" class="aqs-btn"></button>')
+                        .attr('aria-label', '设为默认：' + model).appendTo(row);
+                    input.on('change', () => {
+                        if (input.prop('checked')) selected.add(model);
+                        else selected.delete(model);
+                        renderSelection();
+                    });
+                    makeDefault.on('click', () => {
+                        selected.add(model);
+                        preferred = model;
+                        renderSelection();
+                    });
+                    rows.set(model, { row, input, makeDefault });
+                    fragment.append(row[0]);
+                }
+                list.empty().append(fragment, empty);
+                renderSelection();
+                relayout();
+            }
+
+            filter.on('input', renderSelection).on('keydown', (event) => {
+                if (event.key === 'Enter' && !event.originalEvent?.isComposing && event.which !== 229) event.preventDefault();
+                event.stopPropagation();
+            });
+            all.on('click', () => { selectedOnly = false; renderSelection(); });
+            selectedTab.on('click', () => { selectedOnly = true; renderSelection(); });
+            selectAll.on('click', () => { visibleModels().forEach(model => selected.add(model)); renderSelection(); });
+            clear.on('click', () => { visibleModels().forEach(model => selected.delete(model)); renderSelection(); });
+            confirm.on('click', () => {
+                if (!selected.size || !rows.size) return;
+                if (!isCurrent()) {
+                    close();
+                    toastr.warning('配置已变化，请重新打开模型选择。', 'API 快切');
+                    return;
+                }
+                const models = uniqStrings([preferred, ...selected]);
+                close();
+                onConfirm(models, preferred);
+            });
+
             const doFetch = () => {
                 fetchModelList(url, key, request.signal, { nativeKeyId, apiFormat })
-                    .then((models) => {
-                        if (isClosed) return;
-                        const render = (filter) => {
-                            list.empty();
-                            const f = String(filter || '').toLowerCase();
-                            const subset = models.filter((m) => m.toLowerCase().includes(f));
-                            if (!subset.length) {
-                                list.append($('<div class="aqs-empty">没有匹配的模型</div>'));
-                                relayout();
-                                return;
-                            }
-                            for (const m of subset) {
-                                $('<div class="aqs-modal-item" tabindex="0" role="option"></div>').text(m)
-                                    .on('click', () => { close(); onPick(m); })
-                                    .on('keydown', (e) => {
-                                        if (e.key === 'Enter' || e.key === ' ') {
-                                            e.preventDefault();
-                                            close();
-                                            onPick(m);
-                                        }
-                                    })
-                                    .appendTo(list);
-                            }
-                            relayout();
-                        };
-                        render(overlay.find('.aqs-modal-filter').val());
-                        overlay.find('.aqs-modal-filter')
-                            .off('input.aqs').on('input.aqs', function () { render(this.value); })
-                            .off('keydown.aqs').on('keydown.aqs', function (e) {
-                                if (e.key === 'Enter' && !e.originalEvent?.isComposing && e.which !== 229) {
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                    const firstItem = list.find('.aqs-modal-item').first();
-                                    if (firstItem.length) {
-                                        firstItem.trigger('click');
-                                    }
-                                } else if (e.key === 'Escape') {
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                    close();
-                                }
-                            });
-                        relayout();
-                        setTimeout(relayout, 40);
-                        toastr.success('共 ' + models.length + ' 个模型', 'API 快切');
-                    })
+                    .then(showModels)
                     .catch((err) => {
                         if (isClosed) return;
                         const msg = humanizeFetchErr(String(err && err.message || err));
@@ -1048,49 +1105,9 @@
                         showError(msg);
                     });
             };
-            doFetch();
-        }
-
-        /* ---------------- 分页 / 列表 ---------------- */
-        const PAGE_SIZE = 4;
-
-        function pageCount(total) {
-            return Math.max(1, Math.ceil(Math.max(0, total) / PAGE_SIZE));
-        }
-
-        function clampPage(page, total) {
-            return Math.min(Math.max(0, page | 0), pageCount(total) - 1);
-        }
-
-        function slicePage(items, page) {
-            const p = clampPage(page, items.length);
-            const start = p * PAGE_SIZE;
-            return { page: p, items: items.slice(start, start + PAGE_SIZE), total: items.length, pages: pageCount(items.length) };
-        }
-
-        function makePager(page, total, onChange) {
-            const pages = pageCount(total);
-            if (total <= PAGE_SIZE) return $();
-            const bar = $('<div class="aqs-pager"></div>');
-            const prev = $('<button type="button" class="menu_button aqs-btn aqs-pager-btn" title="上一页"><i class="fa-solid fa-chevron-left"></i></button>')
-                .prop('disabled', page <= 0)
-                .on('click', (e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    if (page <= 0) return;
-                    onChange(page - 1);
-                });
-            const info = $('<span class="aqs-pager-info"></span>').text((page + 1) + ' / ' + pages + ' · ' + total);
-            const next = $('<button type="button" class="menu_button aqs-btn aqs-pager-btn" title="下一页"><i class="fa-solid fa-chevron-right"></i></button>')
-                .prop('disabled', page >= pages - 1)
-                .on('click', (e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    if (page >= pages - 1) return;
-                    onChange(page + 1);
-                });
-            bar.append(prev, info, next);
-            return bar;
+            renderSelection();
+            if (source === 'vertexai') showModels(COMMON_VERTEX_MODELS);
+            else doFetch();
         }
 
         function orderedProfiles() {
@@ -1119,11 +1136,22 @@
             p.model = list[0] || '';
         }
 
-        function appendModelToInput(selector, model) {
-            const $input = $(selector);
-            const list = splitModelValues($input.val(), model);
-            $input.val(list.join('\n')).trigger('input').trigger('change');
-            return list;
+        function openProfileModelPicker(profile) {
+            const connection = { ...profile };
+            const currentModels = profileModels(profile);
+            openModelPicker({
+                ...connection,
+                currentModels,
+                defaultModel: currentModels[0],
+                isCurrent: () => settings.profiles.includes(profile)
+                    && sameConnection(profile, connection)
+                    && JSON.stringify(profileModels(profile)) === JSON.stringify(currentModels),
+                onConfirm: (models, preferred) => {
+                    setProfileModels(profile, models, preferred);
+                    save();
+                    renderAll();
+                },
+            });
         }
 
         function modelSummary(models) {
@@ -1145,7 +1173,7 @@
             const snapshot = { ...p };
             const current = () => !controller.signal.aborted && settings.profiles.includes(p) && sameConnection(p, snapshot);
             profileChecks.set(p.id, controller);
-            renderAll();
+            updateCardCheck(p);
             try {
                 if (p.needsKey && !p.key && !p.nativeKeyId) throw new Error('此站点缺少密钥，请绑定或补填后重试');
                 const models = await fetchModelList(snapshot.url, snapshot.key, controller.signal, {
@@ -1163,123 +1191,167 @@
                 toastr.error(humanizeFetchErr(error?.message || error), '模型列表检查失败');
             } finally {
                 if (profileChecks.get(p.id) === controller) profileChecks.delete(p.id);
-                renderAll();
+                if (settings.profiles.includes(p)) updateCardCheck(p);
             }
         }
 
         function checkLabel(p) {
             if (profileChecks.has(p.id)) return '检查中…';
-            if (!p.lastCheck) return '未检查列表';
-            return p.lastCheck.ok ? '列表可读 · ' + p.lastCheck.count + ' 模型' : '列表检查失败';
+            if (!p.lastCheck) return '';
+            return p.lastCheck.ok ? '· ' + p.lastCheck.count + '模型✓' : '· 检查失败';
         }
 
         /* ---------------- 设置面板：配置卡片 ---------------- */
+        function openCardPopover(profile, trigger) {
+            const wasOpen = openCardMenuId === profile.id;
+            closeCardMenu?.();
+            if (wasOpen) return;
+            const menu = $('<div class="aqs-card-popover" role="group" aria-label="站点操作"></div>');
+            applyTheme(menu);
+            menu.appendTo(document.documentElement);
+            trigger.setAttribute('aria-expanded', 'true');
+            openCardMenuId = profile.id;
+
+            function position() {
+                const { vw, vh, x, y } = viewportSize();
+                const anchor = trigger.getBoundingClientRect();
+                const scroll = trigger.closest('.aqs-settings-scroll')?.getBoundingClientRect();
+                const top = Math.max(y + 4, scroll?.top ?? y + 4);
+                const bottom = Math.min(y + vh - 4, scroll?.bottom ?? y + vh - 4);
+                if (!trigger.isConnected || !anchor.width || anchor.bottom <= top || anchor.top >= bottom
+                    || anchor.right <= x || anchor.left >= x + vw) {
+                    close(false);
+                    return;
+                }
+                menu.css('maxWidth', Math.max(1, vw - 8));
+                const height = menu[0].scrollHeight;
+                const below = bottom - anchor.bottom - 4;
+                const above = anchor.top - top - 4;
+                const up = height > below && above > below;
+                const fits = height <= (up ? above : below);
+                const maxHeight = Math.max(1, fits ? (up ? above : below) : vh - 8);
+                const left = Math.max(x + 4, Math.min(anchor.right - menu[0].offsetWidth, x + vw - menu[0].offsetWidth - 4));
+                const shownHeight = Math.min(height, maxHeight);
+                const preferredTop = up ? anchor.top - shownHeight - 4 : anchor.bottom + 4;
+                menu.toggleClass('aqs-popover-up', up).css({
+                    maxHeight, left,
+                    top: Math.max(y + 4, Math.min(preferredTop, y + vh - shownHeight - 4)),
+                });
+            }
+
+            function outside(event) {
+                if (!menu[0].contains(event.target) && !trigger.contains(event.target)) close(false);
+            }
+            function escape(event) {
+                if (event.key !== 'Escape') return;
+                event.stopImmediatePropagation();
+                close(true);
+            }
+            function close(restore = false) {
+                menu.remove();
+                trigger.setAttribute('aria-expanded', 'false');
+                closeCardMenu = undefined;
+                openCardMenuId = undefined;
+                refreshCardMenuStatus = undefined;
+                document.removeEventListener('pointerdown', outside, true);
+                document.removeEventListener('keydown', escape, true);
+                window.removeEventListener('scroll', position, true);
+                window.removeEventListener('resize', position);
+                window.visualViewport?.removeEventListener('resize', position);
+                window.visualViewport?.removeEventListener('scroll', position);
+                if (restore && trigger.isConnected) trigger.focus({ preventScroll: true });
+            }
+
+            function action(label, run, extraClass = '') {
+                return $('<button type="button" class="aqs-popover-item"></button>').addClass(extraClass).text(label)
+                    .on('click', (event) => { event.stopPropagation(); run(); }).appendTo(menu);
+            }
+            function showActions() {
+                menu.empty();
+                action('拉取勾选模型', () => { close(true); openProfileModelPicker(profile); });
+                if (normalizeSource(profile.source) !== 'vertexai') {
+                    const check = action('检查模型列表', () => { close(true); void checkProfile(profile); });
+                    refreshCardMenuStatus = () => check.prop('disabled', profileChecks.has(profile.id));
+                    refreshCardMenuStatus();
+                }
+                const models = profileModels(profile);
+                if (models.length > 1) action('切换模型', () => {
+                    menu.empty();
+                    refreshCardMenuStatus = undefined;
+                    action('返回站点操作', showActions);
+                    for (const model of models) action(model, () => { close(true); void applyProfile(profile, model); }, 'aqs-model-choice');
+                    position();
+                    menu.children().first().trigger('focus');
+                });
+                action('删除站点', () => {
+                    if (editingId === profile.id && formComposing) return;
+                    close(true);
+                    if (!confirm('确定删除「' + profile.name + '」' + (editingId === profile.id && formRevision !== cleanFormRevision ? '并放弃草稿' : '') + '？')) return;
+                    if (editingId === profile.id) resetForm();
+                    settings.profiles = settings.profiles.filter(p => p.id !== profile.id);
+                    settings.recentProfiles = settings.recentProfiles.filter(id => id !== profile.id);
+                    invalidateProfileCheck(profile);
+                    delete settings.modelCollapsed[profile.id];
+                    save();
+                    renderAll();
+                }, 'aqs-popover-danger');
+                position();
+            }
+            closeCardMenu = close;
+            menu.on('pointerdown mousedown touchstart click', event => event.stopPropagation());
+            document.addEventListener('pointerdown', outside, true);
+            document.addEventListener('keydown', escape, true);
+            window.addEventListener('scroll', position, true);
+            window.addEventListener('resize', position);
+            window.visualViewport?.addEventListener('resize', position);
+            window.visualViewport?.addEventListener('scroll', position);
+            showActions();
+            if (menu[0].isConnected && !window.matchMedia('(pointer: coarse)').matches) menu.children().first()[0]?.focus({ preventScroll: true });
+        }
+
         function profileCard(p) {
-            const active = isActive(p);
-            const isVertex = normalizeSource(p.source) === 'vertexai';
+            const source = normalizeSource(p.source);
             const authMode = normalizeVertexAuthMode(p.authMode);
             const models = profileModels(p);
-            const folded = isModelFolded(p);
-            const card = $('<div class="aqs-card"></div>').toggleClass('aqs-active', active);
-
-            const head = $('<div class="aqs-card-head"></div>');
+            const card = $('<div class="aqs-card"></div>');
+            const head = $('<div class="aqs-card-head"></div>').appendTo(card);
+            $('<span class="aqs-card-live" aria-hidden="true"></span>').appendTo(head);
             $('<span class="aqs-card-name"></span>').text(p.name).appendTo(head);
-            $('<span class="aqs-badge aqs-source-badge"></span>').text(profileSourceBadge(p)).appendTo(head);
-            if (active) $('<span class="aqs-badge">当前</span>').appendTo(head);
+            if (source !== 'custom' || p.apiFormat !== DEFAULT_CUSTOM_FORMAT) {
+                $('<span class="aqs-badge aqs-source-badge"></span>').text(profileSourceBadge(p)).appendTo(head);
+            }
+            const buttons = $('<div class="aqs-card-btns"></div>').appendTo(head);
             $('<button type="button" class="aqs-btn aqs-favorite"></button>')
                 .attr({ 'aria-label': (p.favorite ? '取消收藏 ' : '收藏 ') + p.name, 'aria-pressed': String(Boolean(p.favorite)) })
-                .text(p.favorite ? '★' : '☆')
-                .on('click', () => {
+                .text(p.favorite ? '★' : '☆').on('click', function () {
                     p.favorite = !p.favorite;
-                    settings.pages.quick = 0;
-                    settings.pages.embed = 0;
+                    $(this).text(p.favorite ? '★' : '☆')
+                        .attr({ 'aria-label': (p.favorite ? '取消收藏 ' : '收藏 ') + p.name, 'aria-pressed': String(p.favorite) });
                     save();
                     renderAll();
-                }).appendTo(head);
-            card.append(head);
-
-            const subtitle = isVertex
-                ? ('Vertex AI · ' + (authMode === 'express' ? 'Express Mode' : 'Service Account') + (p.region ? ' · ' + p.region : ''))
-                : p.url;
-            $('<div class="aqs-card-url"></div>').text(subtitle).appendTo(card);
-
-            const meta = $('<div class="aqs-card-meta"></div>');
-            if (models.length) $('<span class="aqs-chip aqs-chip-model"></span>').text(modelSummary(models)).attr('title', models.join('\n')).appendTo(meta);
-            if (models.length > 1) $('<span class="aqs-chip aqs-chip-dim"></span>').text(models.length + ' 个模型').appendTo(meta);
-            if (isVertex) {
-                $('<span class="aqs-chip aqs-chip-dim"></span>').text(
-                    authMode === 'full'
-                        ? '复用酒馆 JSON 凭证'
-                        : (p.key ? '已保存 Express Key' : '待补 Express Key')
-                ).appendTo(meta);
-                $('<span class="aqs-chip aqs-chip-dim"></span>').text(p.region ? '区域：' + p.region : '默认区域').appendTo(meta);
-            } else {
-                $('<span class="aqs-chip aqs-chip-dim"></span>').text(p.key ? '已保存密钥' : p.nativeKeyId ? '已绑定 TT 密钥（不可读）' : p.needsKey ? '待补密钥' : '无密钥').appendTo(meta);
-                $('<span class="aqs-chip aqs-chip-dim"></span>').text(formatInfo(p.apiFormat).label).appendTo(meta);
-                $('<span class="aqs-chip aqs-chip-check"></span>').text(checkLabel(p))
-                    .attr('title', p.lastCheck ? '最近检查：' + new Date(p.lastCheck.at).toLocaleString() : '只读取模型列表，不验证聊天')
-                    .appendTo(meta);
-            }
-            card.append(meta);
-
-            if (models.length > 1 && !folded) {
-                const modelBox = $('<div class="aqs-card-models"></div>');
-                for (const m of models) {
-                    $('<button type="button" class="menu_button aqs-btn aqs-model-choice"></button>')
-                        .toggleClass('aqs-active', isActiveChoice(p, m))
-                        .text(m)
-                        .attr('title', '切换到模型：' + m)
-                        .on('click', (e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            applyProfile(p, m);
-                        })
-                        .appendTo(modelBox);
-                }
-                card.append(modelBox);
-            }
-
-            const btns = $('<div class="aqs-card-btns"></div>');
-            $('<button class="menu_button aqs-btn aqs-btn-primary" title="切换到默认模型"><i class="fa-solid fa-plug"></i> 使用</button>')
-                .on('click', () => applyProfile(p)).appendTo(btns);
-            if (!isVertex) {
-                $('<button type="button" class="menu_button aqs-btn" title="只读取本站模型列表，不发送聊天消息" aria-label="检查模型列表"><i class="fa-solid fa-heart-pulse"></i></button>')
-                    .prop('disabled', profileChecks.has(p.id))
-                    .on('click', () => checkProfile(p)).appendTo(btns);
-            }
-            if (models.length > 1) {
-                $('<button class="menu_button aqs-btn" title="展开 / 折叠该站模型"><i class="fa-solid fa-layer-group"></i> 模型</button>')
-                    .on('click', (e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        toggleModelFold(p);
-                        renderAll();
-                    }).appendTo(btns);
-            }
-            if (!isVertex) {
-                $('<button class="menu_button aqs-btn" title="从该接口获取模型列表并设为默认模型"><i class="fa-solid fa-microchip"></i></button>')
-                    .on('click', () => openModelPicker(p.url, p.key, (m) => {
-                        setProfileModels(p, profileModels(p), m);
-                        save();
-                        renderAll();
-                        toastr.success('已为「' + p.name + '」设置默认模型：' + m);
-                    }, p.nativeKeyId, p.apiFormat)).appendTo(btns);
-            }
-            $('<button class="menu_button aqs-btn" title="编辑"><i class="fa-solid fa-pen"></i></button>')
-                .on('click', () => startEdit(p)).appendTo(btns);
-            $('<button class="menu_button aqs-btn aqs-danger" title="删除"><i class="fa-solid fa-trash"></i></button>')
+                }).appendTo(buttons);
+            $('<button type="button" class="aqs-btn aqs-btn-primary" title="切换到默认模型">使用</button>')
+                .on('click', () => applyProfile(p)).appendTo(buttons);
+            $('<button type="button" class="aqs-btn" title="编辑" aria-label="编辑"><i class="fa-solid fa-pen" aria-hidden="true"></i></button>')
                 .on('click', () => {
-                    if (!confirm('确定删除「' + p.name + '」？')) return;
-                    settings.profiles = settings.profiles.filter((x) => x.id !== p.id);
-                    settings.recentProfiles = settings.recentProfiles.filter((id) => id !== p.id);
-                    invalidateProfileCheck(p);
-                    if (p.id) delete settings.modelCollapsed[p.id];
-                    if (editingId === p.id) resetForm();
-                    save();
-                    renderAll();
-                }).appendTo(btns);
-            card.append(btns);
+                    if (formComposing || !confirmDiscardDraft()) return;
+                    if (editingId === p.id) { resetForm(); renderList(); }
+                    else startEdit(p);
+                }).appendTo(buttons);
+            $('<button type="button" class="aqs-btn" title="站点操作" aria-label="站点操作" aria-expanded="false">⋯</button>')
+                .on('click', function () { openCardPopover(p, this); }).appendTo(buttons);
 
+            const meta = $('<div class="aqs-card-meta"></div>').appendTo(card);
+            const subtitle = source === 'vertexai'
+                ? ('Vertex AI · ' + (authMode === 'express' ? 'Express' : 'Service Account') + (p.region ? ' · ' + p.region : ''))
+                : p.url;
+            $('<span class="aqs-card-url"></span>').text(subtitle).appendTo(meta);
+            if (models.length) $('<span class="aqs-chip aqs-chip-model"></span>').text(modelSummary(models)).attr('title', models.join('\n')).appendTo(meta);
+            const keyStatus = source === 'vertexai' && authMode === 'full' ? '复用酒馆 JSON 凭证'
+                : p.key ? '已保存密钥' : p.nativeKeyId ? '已绑定 TT 密钥（不可读）' : p.needsKey ? '待补密钥' : '无密钥';
+            $('<span class="aqs-chip aqs-chip-dim"></span>').text(keyStatus).appendTo(meta);
+            if (source !== 'vertexai') $('<span class="aqs-chip aqs-chip-check" hidden></span>').appendTo(meta);
+            $('<div class="aqs-card-edit-slot"></div>').appendTo(card);
             return card;
         }
 
@@ -1312,17 +1384,7 @@
             if (!box.length) return;
             box.empty();
             const names = groupNames();
-            // 表单里的分组芯片超过 4 个也分页，避免手机/平板一长串
-            const raw = settings.pages.list.__picker__ || 0;
-            const cur = clampPage(raw, names.length);
-            if (raw !== cur) {
-                settings.pages.list.__picker__ = cur;
-                save();
-            } else {
-                settings.pages.list.__picker__ = cur;
-            }
-            const sliced = slicePage(names, cur);
-            for (const g of sliced.items) {
+            for (const g of names) {
                 $('<button type="button" class="aqs-gchip"></button>').text(g)
                     .toggleClass('aqs-gchip-on', !groupTyping && groupPick === g)
                     .on('click', () => {
@@ -1339,147 +1401,123 @@
                     setTimeout(() => $('#aqs_group').trigger('focus'), 60);
                 })
                 .appendTo(box);
-            const pager = makePager(sliced.page, sliced.total, (np) => {
-                settings.pages.list.__picker__ = np;
-                save();
-                renderGroupPicker();
-            });
-            if (pager && pager.length) box.append(pager);
         }
 
-        function appendPagedCards($host, items, pageKey, rerender) {
-            const raw = settings.pages.list[pageKey] || 0;
-            const cur = clampPage(raw, items.length);
-            if (raw !== cur) {
-                settings.pages.list[pageKey] = cur;
-                save();
-            } else {
-                settings.pages.list[pageKey] = cur;
-            }
-            const sliced = slicePage(items, cur);
-            sliced.items.forEach((p) => $host.append(profileCard(p)));
-            const pager = makePager(sliced.page, sliced.total, (np) => {
-                settings.pages.list[pageKey] = np;
-                save();
-                rerender();
-            });
-            if (pager && pager.length) $host.append(pager);
+        const drawerGroups = new Map();
+        const drawerCards = new Map();
+        let formOpen = false;
+        let cleanFormRevision = 0;
+        let formComposing = false;
+        let closeCardMenu;
+        let openCardMenuId;
+        let refreshCardMenuStatus;
+
+        function updateCardCheck(p) {
+            const status = drawerCards.get(p.id)?.card.find('.aqs-chip-check');
+            status?.text(checkLabel(p)).prop('hidden', !p.lastCheck && !profileChecks.has(p.id));
+            if (openCardMenuId === p.id) refreshCardMenuStatus?.();
         }
 
-        function groupPageKey(g) {
-            return '__group__:' + String(g || '');
-        }
-
-        function makeGroupBox(g) {
-            const items = settings.profiles.filter((p) => p.group === g && matchSearch(p));
-            const collapsed = !searchQuery && Boolean(settings.groupCollapsed[g]);
-            const box = $('<div class="aqs-group"></div>').toggleClass('aqs-collapsed', collapsed);
-            const head = $(searchQuery ? '<div class="aqs-group-head"></div>'
-                : '<button type="button" class="aqs-group-head aqs-btn"></button>');
-            if (!searchQuery) {
+        function makeGroupBox(name) {
+            const box = $('<div class="aqs-group"></div>');
+            const head = $('<button type="button" class="aqs-group-head aqs-btn"></button>').appendTo(box);
+            $('<i class="fa-solid fa-chevron-down aqs-group-chevron" aria-hidden="true"></i>').appendTo(head);
+            $('<span class="aqs-group-name"></span>').text(name).appendTo(head);
+            const live = $('<span class="aqs-group-live" title="当前连接在此分组"></span>').appendTo(head);
+            const count = $('<span class="aqs-group-count"></span>').appendTo(head);
+            const body = $('<div class="aqs-group-body"></div>').appendTo(box);
+            head.on('click', () => {
+                if (searchQuery || drawerCards.get(editingId)?.group === name) return;
+                const scroll = box.closest('.aqs-settings-scroll')[0];
+                const top = scroll.scrollTop;
+                const collapsed = !box.hasClass('aqs-collapsed');
+                settings.groupCollapsed[name] = collapsed;
+                save();
+                box.toggleClass('aqs-collapsed', collapsed);
                 head.attr('aria-expanded', String(!collapsed));
-                $('<i class="fa-solid fa-chevron-down aqs-group-chevron" aria-hidden="true"></i>').appendTo(head);
-            }
-            $('<span class="aqs-group-name"></span>').text(g).appendTo(head);
-            if (items.some(isActive)) $('<span class="aqs-group-live" title="当前连接在此分组"></span>').appendTo(head);
-            $('<span class="aqs-group-count"></span>').text(items.length).appendTo(head);
-            let collapsedAt;
-            if (!searchQuery) head.on('click', () => {
-                const collapsed = box.hasClass('aqs-collapsed');
-                settings.groupCollapsed[g] = !collapsed;
-                save();
-                const scrollers = [];
-                for (let el = head[0].parentElement; el; el = el.parentElement) {
-                    if (el.scrollTop || /auto|scroll/.test(getComputedStyle(el).overflowY)) scrollers.push([el, el.scrollTop]);
-                }
-                box.toggleClass('aqs-collapsed', !collapsed);
-                head.attr('aria-expanded', String(collapsed));
-                body.toggle(collapsed);
-                if (collapsed && !body.children().length) appendPagedCards(body, items, groupPageKey(g), renderList);
-                for (const [el, top] of scrollers) {
-                    const previous = collapsedAt?.get(el);
-                    el.scrollTop = collapsed && previous?.clamped === top ? previous.top : top;
-                }
-                collapsedAt = collapsed ? undefined : new Map(scrollers.map(([el, top]) => [el, { top, clamped: el.scrollTop }]));
+                body.toggle(!collapsed);
+                const previous = box.data('scrollBeforeCollapse');
+                scroll.scrollTop = !collapsed && previous?.clamped === top ? previous.top : top;
+                if (collapsed) box.data('scrollBeforeCollapse', { top, clamped: scroll.scrollTop });
+                else box.removeData('scrollBeforeCollapse');
             });
-            box.append(head);
-            const body = $('<div class="aqs-group-body"></div>');
-            // 组内站点仍按 4 条分页，避免展开后一长串
-            body.toggle(!collapsed);
-            if (!collapsed) appendPagedCards(body, items, groupPageKey(g), renderList);
-            box.append(body);
-            return box;
+            return { box, head, live, count, body };
         }
 
         function renderList() {
             const list = $('#aqs_profile_list');
             if (!list.length) return;
-            const names = groupNames();
-            for (const k of Object.keys(settings.groupCollapsed)) {
-                if (!names.includes(k)) delete settings.groupCollapsed[k];
+            const activeCard = drawerCards.get(editingId);
+            const activeId = currentProfile()?.id;
+            const filtered = settings.profiles.filter(p => p.id === editingId || matchSearch(p));
+            const visible = new Set(filtered.map(p => p.id));
+            const groupInfo = new Map();
+
+            for (const [id, entry] of drawerCards) {
+                if (visible.has(id) || id === editingId) continue;
+                entry.card.remove();
+                drawerCards.delete(id);
             }
-            // 站点页 __sites__ / 组页 __groups__ / 表单芯片 __picker__ / 组内页码用 namespaced key
-            // 兼容清理旧版 __main__、旧组名页码等失效键
-            const keepKeys = new Set(['__sites__', '__groups__', '__picker__', ...names.map(groupPageKey)]);
-            for (const k of Object.keys(settings.pages.list)) {
-                if (keepKeys.has(k)) continue;
-                delete settings.pages.list[k];
+
+            for (const p of filtered) {
+                let entry = drawerCards.get(p.id);
+                // Keep the active editor's card and group mounted while the draft is open.
+                const group = p.id === editingId && entry ? entry.group : (p.group || '');
+                let target = list;
+                if (group) {
+                    let section = drawerGroups.get(group);
+                    if (!section) {
+                        section = makeGroupBox(group);
+                        drawerGroups.set(group, section);
+                        section.box.appendTo(list);
+                    }
+                    target = section.body;
+                    const stats = groupInfo.get(group) || { count: 0, active: false, editing: false };
+                    stats.count++;
+                    stats.active ||= p.id === activeId;
+                    stats.editing ||= p.id === editingId;
+                    groupInfo.set(group, stats);
+                }
+                const active = p.id === activeId;
+                const snapshot = JSON.stringify([p.name, p.url, p.source, p.authMode, p.region, p.apiFormat,
+                    Boolean(p.key), p.nativeKeyId, p.needsKey, p.favorite, profileModels(p)]);
+                if (!entry || (p.id !== editingId && (entry.profile !== p || entry.snapshot !== snapshot || entry.group !== group))) {
+                    const card = profileCard(p);
+                    if (entry?.card[0].parentNode === target[0]) entry.card.replaceWith(card);
+                    else {
+                        entry?.card.remove();
+                        if (!group && list.children('.aqs-group').length) card.insertBefore(list.children('.aqs-group').first());
+                        else card.appendTo(target);
+                    }
+                    entry = { card, profile: p, snapshot, group };
+                    drawerCards.set(p.id, entry);
+                }
+                entry.card.toggleClass('aqs-active', active);
+                updateCardCheck(p);
             }
-            renderGroupPicker();
-
-            if (!list.children('.aqs-search-bar').length) addSearch(list, 'settings');
-
-            renderListContent();
-
-            function renderListContent() {
-                // 移除搜索栏之后的内容
-                list.find('.aqs-list-section, .aqs-empty').remove();
-                const filtered = settings.profiles.filter(matchSearch);
-                if (!filtered.length) {
-                    if (searchQuery) {
-                        list.append($('<div class="aqs-empty">没有匹配「' + $('<span>').text(searchQuery).html() + '」的站点</div>'));
-                    } else {
-                        list.append($('<div class="aqs-empty">还没有站点，在下方添加第一个吧</div>'));
-                    }
-                    return;
-                }
-
-                // 分层分页，保证整齐：
-                // 1) 未分组站点 >4 → 在「站点层」分页
-                // 2) 分组数 >4 → 在「组层」分页（折叠时也只显示当前页的组头）
-                // 3) 组内站点 >4 → 展开后在组内分页
-                // 搜索时也按同样的分层逻辑
-                const ungrouped = filtered.filter((p) => !p.group);
-                if (ungrouped.length) {
-                    const sitesWrap = $('<div class="aqs-list-section aqs-list-sites"></div>');
-                    appendPagedCards(sitesWrap, ungrouped, '__sites__', renderListContent);
-                    list.append(sitesWrap);
-                }
-
-                const filteredGroups = [...new Set(filtered.filter((p) => p.group).map((p) => p.group))];
-                if (filteredGroups.length) {
-                    const groupsWrap = $('<div class="aqs-list-section aqs-list-groups"></div>');
-                    const raw = settings.pages.list.__groups__ || 0;
-                    const cur = clampPage(raw, filteredGroups.length);
-                    if (raw !== cur) {
-                        settings.pages.list.__groups__ = cur;
-                        save();
-                    } else {
-                        settings.pages.list.__groups__ = cur;
-                    }
-                    const sliced = slicePage(filteredGroups, cur);
-                    for (const g of sliced.items) {
-                        groupsWrap.append(makeGroupBox(g));
-                    }
-                    const pager = makePager(sliced.page, sliced.total, (np) => {
-                        settings.pages.list.__groups__ = np;
-                        save();
-                        renderListContent();
-                    });
-                    if (pager && pager.length) groupsWrap.append(pager);
-                    list.append(groupsWrap);
-                }
+            if (activeCard?.group && !groupInfo.has(activeCard.group) && !visible.has(editingId)) {
+                groupInfo.set(activeCard.group, { count: 1, active: false, editing: true });
             }
+            for (const [name, section] of drawerGroups) {
+                const stats = groupInfo.get(name);
+                if (!stats) {
+                    section.box.remove();
+                    drawerGroups.delete(name);
+                    continue;
+                }
+                const collapsed = !searchQuery && !stats.editing && Boolean(settings.groupCollapsed[name]);
+                section.box.toggleClass('aqs-collapsed', collapsed);
+                section.head.attr('aria-expanded', String(!collapsed)).attr('aria-disabled', String(Boolean(searchQuery) || stats.editing));
+                section.body.toggle(!collapsed);
+                section.live.prop('hidden', !stats.active);
+                section.count.text(stats.count);
+            }
+            let empty = list.children('.aqs-empty');
+            if (!empty.length) empty = $('<div class="aqs-empty"></div>').appendTo(list);
+            empty.text(searchQuery ? '没有匹配「' + searchQuery + '」的站点' : '还没有站点，点击「新增」添加。')
+                .prop('hidden', Boolean(filtered.length || activeCard));
+            if (!formOpen) renderGroupPicker();
+            if (openCardMenuId && !drawerCards.get(openCardMenuId)?.card.find('[aria-expanded="true"]').length) closeCardMenu?.();
         }
 
         /* renderAll 在快捷面板段重定义，同步刷新嵌入面板 */
@@ -1515,11 +1553,10 @@
             $('#aqs_url_field').toggle(!isVertex);
             $('#aqs_url').prop('required', !isVertex);
             $('#aqs_api_format_field').toggle(!isVertex);
-            $('#aqs_fetch_models').toggle(!isVertex);
+            $('#aqs_fetch_models').text(isVertex ? '选择模型' : '获取模型');
 
             $('#aqs_vertexai_auth_field').toggle(isVertex);
             $('#aqs_vertexai_region_field').toggle(isVertex);
-            $('#aqs_vertexai_model_presets').toggle(isVertex);
             $('#aqs_vertexai_sa_hint').toggle(isVertex && !isExpress);
 
             $('#aqs_key_field').toggle(!isVertex || isExpress);
@@ -1527,9 +1564,33 @@
             refreshFormKeyState();
         }
 
+        function confirmDiscardDraft() {
+            return !formOpen || formRevision === cleanFormRevision || confirm('放弃未保存的站点修改？');
+        }
+
+        function openCreateForm() {
+            if (formComposing || !confirmDiscardDraft()) return;
+            resetForm();
+            formOpen = true;
+            $('#aqs_form_shell').prop('hidden', false);
+            $('#aqs_cancel_edit').show();
+            cleanFormRevision = formRevision;
+            renderList();
+            $('.aqs-settings-scroll').scrollTop(0);
+        }
+
         function startEdit(p) {
             formRevision++;
+            const oldId = editingId;
+            if (oldId && oldId !== p.id) $('#aqs_form_shell').appendTo('#aqs_create_slot');
             editingId = p.id;
+            if (p.group) settings.groupCollapsed[p.group] = false;
+            if (!drawerCards.has(p.id)) renderList();
+            formOpen = true;
+            const slot = drawerCards.get(p.id)?.card.find('.aqs-card-edit-slot');
+            const shell = $('#aqs_form_shell');
+            if (slot?.length && shell[0].parentNode !== slot[0]) shell.appendTo(slot);
+            shell.prop('hidden', false);
             const source = normalizeSource(p.source);
             $('#aqs_source').val(source);
             $('#aqs_vertexai_auth_mode').val(normalizeVertexAuthMode(p.authMode));
@@ -1546,12 +1607,15 @@
             $('#aqs_form_title').text('编辑：' + p.name);
             $('#aqs_save').html('<i class="fa-solid fa-floppy-disk"></i> 保存修改');
             $('#aqs_cancel_edit').show();
-            const t = $('#aqs_form_title')[0];
-            if (t && t.scrollIntoView) t.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            cleanFormRevision = formRevision;
+            renderList();
         }
 
         function resetForm() {
             formRevision++;
+            formOpen = false;
+            formComposing = false;
+            $('#aqs_form_shell').prop('hidden', true).appendTo('#aqs_create_slot');
             editingId = null;
             $('#aqs_source').val('custom');
             $('#aqs_vertexai_auth_mode').val('full');
@@ -1607,6 +1671,7 @@
         }
 
         async function onSave(useNow = false) {
+            if (formComposing) return;
             if (bindingBusy) { describeNativeSync('正在绑定密钥，请稍候再保存。'); return; }
             if (applyBusy) return;
             const source = normalizeSource($('#aqs_source').val());
@@ -1804,8 +1869,11 @@
         }
 
         /* ---------------- 快捷面板 / 插头嵌入 ---------------- */
-        function buildProfileItems($root, { pageKey } = {}) {
+        function buildProfileItems($root, surface) {
+            const top = $root.scrollTop();
             $root.empty();
+            const activeId = currentProfile()?.id;
+            const activeModel = currentModel();
             const sourceProfiles = profileFilterList();
             const filtered = sourceProfiles.filter(matchSearch);
             if (!filtered.length) {
@@ -1817,18 +1885,6 @@
                 $root.append($('<div class="aqs-empty"></div>').text(message));
                 return;
             }
-
-            const flat = filtered;
-            const key = pageKey || 'embed';
-            const raw = settings.pages[key] || 0;
-            const cur = clampPage(raw, flat.length);
-            if (raw !== cur) {
-                settings.pages[key] = cur;
-                save();
-            } else {
-                settings.pages[key] = cur;
-            }
-            const sliced = slicePage(flat, cur);
 
             const bindQpClick = (item, handler) => {
                 item.on('pointerdown mousedown touchstart click', async (e) => {
@@ -1846,12 +1902,14 @@
                 const folded = isModelFolded(p);
                 const multi = models.length > 1;
                 const item = $('<button type="button" class="aqs-qp-item"></button>')
-                    .toggleClass('aqs-active', isActive(p))
+                    .toggleClass('aqs-active', p.id === activeId)
                     .toggleClass('aqs-has-models', multi);
                 const main = $('<span class="aqs-qp-main"></span>').appendTo(item);
                 const nameRow = $('<span class="aqs-qp-name-row"></span>').appendTo(main);
                 $('<span class="aqs-qp-name"></span>').text(p.name).appendTo(nameRow);
-                $('<span class="aqs-source-badge aqs-qp-source-badge"></span>').text(profileSourceBadge(p)).appendTo(nameRow);
+                if (normalizeSource(p.source) !== 'custom' || p.apiFormat !== DEFAULT_CUSTOM_FORMAT) {
+                    $('<span class="aqs-source-badge aqs-qp-source-badge"></span>').text(profileSourceBadge(p)).appendTo(nameRow);
+                }
                 if (p.favorite) $('<span class="aqs-qp-favorite" aria-hidden="true">★</span>').appendTo(item);
                 if (models.length) {
                     $('<span class="aqs-qp-model"></span>')
@@ -1864,26 +1922,31 @@
                     item.attr({ title: '展开 / 折叠模型：' + p.name, 'aria-expanded': String(!folded) });
                     bindQpClick(item, async () => {
                         toggleModelFold(p);
-                        if (key === 'quick') {
+                        if (surface === 'quick') {
                             renderQuickPanel();
                             requestAnimationFrame(() => layoutQuickPanel(document.getElementById('aqs_wand_btn')));
                         } else renderApiEmbed();
                     });
                 } else {
                     item.attr('title', models[0] ? (p.name + ' · ' + models[0]) : p.name);
+                    $('<i class="fa-solid fa-plug" aria-hidden="true"></i>').appendTo(item);
                     bindQpClick(item, async () => applyProfile(p, models[0] || undefined));
                 }
-                $root.append(item);
+                const row = $('<div class="aqs-quick-site"></div>').attr('data-profile-id', p.id).append(item).appendTo($root);
+                if (multi) {
+                    const use = $('<button type="button" class="aqs-btn aqs-quick-use"><i class="fa-solid fa-plug" aria-hidden="true"></i></button>')
+                        .attr({ 'aria-label': '使用默认模型：' + p.name, title: '使用默认模型' }).appendTo(row);
+                    bindQpClick(use, async () => applyProfile(p));
+                }
 
                 if (multi && !folded) {
-                    const modelList = $('<div class="aqs-qp-model-list"></div>');
+                    const modelList = $('<div class="aqs-qp-model-list"></div>').attr('data-cols', settings.quickModelCols);
                     for (const m of models) {
                         const choice = $('<button type="button" class="aqs-qp-item aqs-qp-model-choice"></button>')
-                            .toggleClass('aqs-active', isActiveChoice(p, m))
+                            .toggleClass('aqs-active', p.id === activeId && m === activeModel)
                             .attr('title', '切换到：' + p.name + ' · ' + m);
                         const choiceMain = $('<span class="aqs-qp-main"></span>').appendTo(choice);
                         $('<span class="aqs-qp-name"></span>').text(m).appendTo(choiceMain);
-                        $('<span class="aqs-qp-model"></span>').text(p.name).appendTo(choiceMain);
                         bindQpClick(choice, async () => applyProfile(p, m));
                         modelList.append(choice);
                     }
@@ -1892,7 +1955,7 @@
             };
 
             let lastGroup = null;
-            sliced.items.forEach((p) => {
+            filtered.forEach((p) => {
                 const group = p.favorite ? 'favorites' : 'group:' + (p.group || '');
                 const g = p.favorite ? '收藏' : p.group;
                 if (g) {
@@ -1906,16 +1969,7 @@
                 addItem(p);
             });
 
-            const pager = makePager(sliced.page, sliced.total, (np) => {
-                settings.pages[key] = np;
-                save();
-                if (key === 'quick') {
-                    renderQuickPanel();
-                    const anchor = document.getElementById('aqs_wand_btn');
-                    requestAnimationFrame(() => layoutQuickPanel(anchor));
-                } else renderApiEmbed();
-            });
-            if (pager && pager.length) $root.append(pager);
+            $root.scrollTop(top);
         }
 
         function layoutQuickPanel(anchorEl) {
@@ -1934,7 +1988,7 @@
 
             // 清掉 CSS 默认 bottom/left/animation/transform，避免和 top 打架、被菜单半透明层盖住
             for (const [property, value] of Object.entries({
-                display: 'block', position: 'fixed', 'z-index': '2147483646', visibility: 'visible',
+                display: 'flex', 'flex-direction': 'column', position: 'fixed', 'z-index': '2147483646', visibility: 'visible',
                 opacity: '1', 'pointer-events': 'auto', 'box-sizing': 'border-box', transform: 'none',
                 animation: 'none', margin: '0', isolation: 'isolate', bottom: 'auto', right: 'auto',
             })) el.style.setProperty(property, value, 'important');
@@ -1946,7 +2000,7 @@
             el.style.setProperty('min-width', minW + 'px', 'important');
             el.style.setProperty('max-width', maxW + 'px', 'important');
             el.style.setProperty('max-height', maxH + 'px', 'important');
-            el.style.setProperty('overflow-y', 'auto', 'important');
+            el.style.setProperty('overflow-y', 'hidden', 'important');
             el.style.setProperty('overflow-x', 'hidden', 'important');
             el.style.setProperty('-webkit-overflow-scrolling', 'touch', 'important');
             el.style.setProperty('overscroll-behavior', 'contain', 'important');
@@ -2038,62 +2092,6 @@
             el.setAttribute('data-aqs-qp-layout', vw + 'x' + vh + '@' + Math.round(top) + ',' + Math.round(left));
         }
 
-        let wandThemeObserver;
-
-        function refreshWandTheme(panel, anchor) {
-            const drawer = document.getElementById('rm_api_block');
-            const embed = document.getElementById('aqs_api_embed');
-            // Unlike the portal, these nodes inherit scoped TT themes (including body/drawer variables).
-            const source = embed || drawer || anchor?.parentElement || document.body;
-            const style = getComputedStyle(source);
-            const accentToken = style.getPropertyValue('--SmartThemeQuoteColor');
-            const tintToken = style.getPropertyValue('--SmartThemeBlurTintColor');
-            const drawerBackground = drawer && getComputedStyle(drawer).backgroundColor;
-            const menuBackground = anchor?.parentElement && getComputedStyle(anchor.parentElement).backgroundColor;
-            const canvas = document.createElement('canvas');
-            canvas.width = canvas.height = 1;
-            const context = canvas.getContext('2d', { willReadFrequently: true });
-            if (!context) return;
-            const parse = (value, minimumAlpha = 1) => {
-                if (!value || !CSS.supports('color', value.trim())) return null;
-                context.clearRect(0, 0, 1, 1);
-                context.fillStyle = value;
-                context.fillRect(0, 0, 1, 1);
-                const [r, g, b, alpha] = context.getImageData(0, 0, 1, 1).data;
-                return alpha >= minimumAlpha ? [r, g, b] : null;
-            };
-            const rgb = (color) => 'rgb(' + color.join(', ') + ')';
-            const luminance = (color) => color.map(value => value / 255)
-                .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
-                .reduce((sum, value, i) => sum + value * [0.2126, 0.7152, 0.0722][i], 0);
-            const contrast = (a, b) => {
-                const x = luminance(a) + 0.05;
-                const y = luminance(b) + 0.05;
-                return Math.max(x / y, y / x);
-            };
-            const mix = (a, b, amount) => a.map((value, i) => Math.round(value * (1 - amount) + b[i] * amount));
-            const white = [255, 255, 255];
-            const black = [0, 0, 0];
-            const fg = parse(style.color, 64) || white;
-            const fallback = contrast(fg, black) >= contrast(fg, white) ? [23, 23, 23] : [247, 247, 247];
-            const tint = [drawerBackground, tintToken, menuBackground].map(value => parse(value, 24)).find(Boolean) || fallback;
-            const extreme = fallback[0] < 128 ? black : white;
-            let bg = tint;
-            for (let step = 1; step <= 10 && contrast(fg, bg) < 6; step++) bg = mix(tint, extreme, step / 10);
-            const text = contrast(fg, bg) >= 6 ? fg : (contrast(black, bg) >= contrast(white, bg) ? black : white);
-            const accent = parse(accentToken, 64);
-            const muted = mix(text, bg, 0.16);
-            const colors = {
-                '--aqs-text': text, '--aqs-bg': bg,
-                '--aqs-muted': contrast(muted, bg) >= 4.8 ? muted : text,
-                '--aqs-accent': accent && contrast(accent, bg) >= 3 ? accent : text,
-                '--aqs-border': mix(bg, text, 0.24), '--aqs-hover': mix(bg, text, 0.04),
-                '--aqs-selected': mix(bg, text, 0.06),
-            };
-            for (const [name, color] of Object.entries(colors)) panel.style.setProperty(name, rgb(color));
-            panel.style.setProperty('--aqs-menu-font', style.fontFamily);
-        }
-
         function openQuickPanel(anchorEl) {
             const panel = $('#aqs_quick_panel');
             if (!panel.length) return;
@@ -2101,17 +2099,8 @@
             if (panel[0].parentElement !== document.documentElement) {
                 document.documentElement.appendChild(panel[0]);
             }
-            const updateTheme = () => refreshWandTheme(panel[0], anchorEl);
-            updateTheme();
-            wandThemeObserver?.disconnect();
-            wandThemeObserver = new MutationObserver(updateTheme);
-            const sources = new Set();
-            for (const source of [document.getElementById('aqs_api_embed'), anchorEl?.parentElement]) {
-                for (let el = source; el; el = el.parentElement) sources.add(el);
-            }
-            for (const el of sources) wandThemeObserver.observe(el, { attributes: true, attributeFilter: ['style', 'class'] });
             renderQuickPanel();
-            panel.show();
+            panel.css('display', 'flex');
             const relayout = () => {
                 try { layoutQuickPanel(anchorEl); } catch (e) { console.error('[API快切] qp layout', e); }
             };
@@ -2131,7 +2120,6 @@
         function closeQuickPanel() {
             const panel = $('#aqs_quick_panel');
             if (!panel.length || !panel.is(':visible')) return;
-            wandThemeObserver?.disconnect();
             panel[0].style.removeProperty('display');
             panel.hide();
         }
@@ -2141,7 +2129,7 @@
             if (surface === 'embed') bar.attr('id', 'aqs_embed_search');
             if (surface === 'quick') bar.addClass('aqs-qp-search');
             const input = $('<input class="text_pole aqs-search-input" type="search" placeholder="搜索站点…" aria-label="搜索站点" autocomplete="off">').val(searchQuery);
-            const clear = $('<button type="button" class="menu_button aqs-btn aqs-search-clear" aria-label="清除搜索"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>');
+            const clear = $('<button type="button" class="aqs-btn aqs-search-clear" aria-label="清除搜索"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>');
             bar.append(input, clear);
             host.append(bar);
             clear.toggle(Boolean(searchQuery));
@@ -2149,8 +2137,6 @@
                 const next = String(input.val() || '');
                 if (next.trim() === searchQuery) return;
                 searchQuery = next.trim();
-                settings.pages.quick = settings.pages.embed = settings.pages.list.__sites__ = settings.pages.list.__groups__ = 0;
-                for (const group of groupNames()) settings.pages.list[groupPageKey(group)] = 0;
                 for (const field of document.querySelectorAll('.aqs-search-input')) {
                     if (field !== input[0]) field.value = searchQuery;
                 }
@@ -2167,82 +2153,103 @@
         function renderQuickFilters(panel) {
             let filters = panel.children('.aqs-qp-filters');
             if (!filters.length) {
-                filters = $('<div class="aqs-qp-filters" role="group" aria-label="站点范围"></div>').insertAfter(panel.children('.aqs-search-bar'));
+                filters = $('<div class="aqs-qp-filters" role="group" aria-label="站点范围"></div>').insertAfter(panel.children('.aqs-quick-head'));
                 for (const [value, label] of [['all', '全部'], ['recent', '最近使用'], ['favorites', '收藏']]) {
                     $('<button type="button" class="aqs-btn aqs-qp-filter"></button>')
                         .attr('data-filter', value).text(label)
                         .on('click', () => {
                             settings.quickFilter = value;
-                            settings.pages.quick = settings.pages.embed = 0;
                             save();
                             renderAll();
                             layoutQuickPanel(document.getElementById('aqs_wand_btn'));
                         }).appendTo(filters);
                 }
-                $('<button type="button" class="aqs-btn aqs-previous" aria-label="返回上次站点">返回上次</button>')
-                    .on('click', () => { const previous = previousProfile(); if (previous) void applyProfile(previous); })
-                    .appendTo(filters);
+                $('<button type="button" class="aqs-btn aqs-cols-toggle"><i class="fa-solid" aria-hidden="true"></i></button>')
+                    .on('click', () => {
+                        settings.quickModelCols = settings.quickModelCols === 1 ? 2 : 1;
+                        save();
+                        $('.aqs-qp-model-list').attr('data-cols', settings.quickModelCols);
+                        syncColumnToggle();
+                        layoutQuickPanel(document.getElementById('aqs_wand_btn'));
+                    }).appendTo(filters);
             }
             filters.find('.aqs-qp-filter').each(function () {
                 const active = this.dataset.filter === settings.quickFilter;
                 $(this).toggleClass('aqs-filter-active', active).attr('aria-pressed', String(active));
             });
             const previous = previousProfile();
-            filters.find('.aqs-previous').prop('disabled', !previous)
+            syncColumnToggle();
+            panel.find('.aqs-previous').prop('disabled', !previous)
                 .attr('title', previous ? '返回「' + previous.name + '」' : '切换站点后可返回上次使用的站点');
+        }
+
+        function syncColumnToggle() {
+            const single = settings.quickModelCols === 1;
+            const label = single ? '切换到双列' : '切换到单列';
+            $('.aqs-cols-toggle').attr({ 'aria-label': label, title: label, 'aria-pressed': String(single) })
+                .find('i').toggleClass('fa-table-cells-large', !single).toggleClass('fa-list', single);
+        }
+
+        function addQuickSearch(header, surface) {
+            const bar = addSearch(header, surface);
+            const locate = $('<button type="button" class="aqs-btn aqs-qp-locate" aria-label="定位当前站点" title="定位当前站点"><i class="fa-solid fa-location-crosshairs" aria-hidden="true"></i></button>');
+            if (surface === 'embed') locate.attr('id', 'aqs_api_embed_locate');
+            locate.on('click', () => locateCurrent(surface)).appendTo(bar);
+            $('<button type="button" class="aqs-btn aqs-previous" aria-label="返回上次站点" title="返回上次站点"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i></button>')
+                .on('click', () => { const previous = previousProfile(); if (previous) void applyProfile(previous); }).appendTo(bar);
+            return bar;
         }
 
         function renderQuickPanel() {
             const panel = $('#aqs_quick_panel');
             if (!panel.length) return;
-            if (!panel.children('.aqs-qp-title').length) {
-                const title = $('<div class="aqs-qp-title"><span class="aqs-qp-title-text"><i class="fa-solid fa-shuffle" aria-hidden="true"></i> API 快切</span></div>').appendTo(panel);
-                $('<button type="button" class="aqs-qp-close" aria-label="关闭快切"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>')
-                    .on('click', closeQuickPanel).appendTo(title);
-                addSearch(panel, 'quick');
-                const locate = $('<button type="button" class="aqs-btn aqs-qp-locate" aria-label="定位当前站点" title="定位当前站点"><i class="fa-solid fa-location-crosshairs" aria-hidden="true"></i></button>');
-                panel.children('.aqs-search-bar').append(locate);
-                locate.on('click', () => locateCurrent('quick'));
+            if (!panel.children('.aqs-quick-head').length) {
+                const header = $('<div class="aqs-quick-head"></div>').appendTo(panel);
+                const bar = addQuickSearch(header, 'quick');
+                $('<button type="button" id="aqs_quick_close" class="aqs-qp-close" aria-label="关闭快切"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>')
+                    .on('click', closeQuickPanel).appendTo(bar);
                 panel.append('<div class="aqs-quick-results"></div>');
             }
             renderQuickFilters(panel);
             panel.find('.aqs-search-input').each(function () { if (this !== document.activeElement) this.value = searchQuery; });
             panel.find('.aqs-search-clear').toggle(Boolean(searchQuery));
             panel.find('.aqs-qp-locate').prop('disabled', !currentProfile());
-            buildProfileItems(panel.children('.aqs-quick-results'), { pageKey: 'quick' });
+            buildProfileItems(panel.children('.aqs-quick-results'), 'quick');
         }
 
         function renderApiEmbed() {
             const body = $('#aqs_api_embed_body');
             if (!body.length) return;
-            if (!$('#aqs_embed_search').length) body.before(addSearch(body.parent(), 'embed'));
             renderQuickFilters(body.parent());
-            buildProfileItems(body, { pageKey: 'embed' });
-            const n = profileFilterList().filter(matchSearch).length;
+            buildProfileItems(body, 'embed');
             const total = settings.profiles.length;
+            const shown = profileFilterList().filter(matchSearch).length;
             $('#aqs_api_embed_locate').prop('disabled', !currentProfile());
-            $('#aqs_api_embed_count').text(searchQuery || settings.quickFilter !== 'all' ? n + '/' + total + ' 站' : total ? total + ' 站' : '空');
+            $('#aqs_api_embed_count').text(searchQuery || settings.quickFilter !== 'all' ? shown + '/' + total + ' 站' : total ? total + ' 站' : '空');
         }
 
         function locateCurrent(surface) {
             const profile = currentProfile();
             if (!profile) return;
-            const input = $(surface === 'quick' ? '#aqs_quick_panel .aqs-search-input' : '#aqs_embed_search input');
-            if (!matchSearch(profile)) input.val('').trigger('input');
-            if (!profileFilterList().includes(profile)) settings.quickFilter = 'all';
-            const entries = profileFilterList().filter(matchSearch);
-            settings.pages[surface] = Math.floor(entries.indexOf(profile) / PAGE_SIZE);
-            save();
-            renderAll();
-            if (surface === 'quick') {
-                renderQuickPanel();
-                layoutQuickPanel(document.getElementById('aqs_wand_btn'));
-            } else {
-                setEmbedCollapsed(false);
-                renderApiEmbed();
+            if (!matchSearch(profile)) {
+                searchQuery = '';
+                $('.aqs-search-input').val('');
+                $('.aqs-search-clear').hide();
             }
-            const box = document.querySelector(surface === 'quick' ? '#aqs_quick_panel' : '#aqs_api_embed');
-            box?.querySelector('.aqs-qp-item.aqs-active')?.scrollIntoView({ block: 'nearest' });
+            if (!profileFilterList().includes(profile)) {
+                settings.quickFilter = 'all';
+                save();
+            }
+            if (surface === 'embed') setEmbedCollapsed(false);
+            renderAll();
+            if (surface === 'quick') layoutQuickPanel(document.getElementById('aqs_wand_btn'));
+            const results = document.querySelector(surface === 'quick' ? '#aqs_quick_panel .aqs-quick-results' : '#aqs_api_embed_body');
+            const row = [...results.children].find(el => el.dataset.profileId === profile.id);
+            if (!row) return;
+            const viewport = results.getBoundingClientRect();
+            const target = row.getBoundingClientRect();
+            if (target.top < viewport.top) results.scrollTop += target.top - viewport.top;
+            else if (target.bottom > viewport.bottom) results.scrollTop += target.bottom - viewport.bottom;
         }
 
         function setEmbedCollapsed(collapsed) {
@@ -2255,37 +2262,41 @@
             }
         }
 
+        function sizeDrawerSurfaces() {
+            const { vh } = viewportSize();
+            for (const [selector, ratio] of [['.aqs-settings-layout', .76], ['#aqs_api_embed', .60]]) {
+                const surface = document.querySelector(selector);
+                if (!surface) continue;
+                let available = vh * ratio;
+                for (let host = surface.parentElement; host && host !== document.body; host = host.parentElement) {
+                    if (host.clientHeight && /^(auto|scroll|hidden)$/.test(getComputedStyle(host).overflowY)) {
+                        available = Math.min(available, host.clientHeight);
+                    }
+                }
+                surface.style.setProperty('--aqs-available-height', Math.max(100, available) + 'px');
+            }
+        }
+
         function ensureApiEmbed() {
             const host = $('#rm_api_block');
             if (!host.length) return false;
             if (host.children('#aqs_api_embed').length) return true;
             const box = $(`
                 <div id="aqs_api_embed" class="aqs-api-embed">
-                    <div class="aqs-api-embed-head">
-                        <div class="aqs-api-embed-title">
-                            <i class="fa-solid fa-shuffle" aria-hidden="true"></i>
-                            <span>API 快切</span><span class="aqs-api-embed-ver">v${VERSION}</span>
-                        </div>
-                        <div class="aqs-api-embed-actions">
-                            <span id="aqs_api_embed_count" class="aqs-chip aqs-chip-dim">空</span>
-                            <button type="button" id="aqs_api_embed_locate" class="aqs-btn" aria-label="定位当前站点" title="定位当前站点">
-                                <i class="fa-solid fa-location-crosshairs" aria-hidden="true"></i>
-                            </button>
-                            <button type="button" id="aqs_api_embed_toggle" class="aqs-btn" aria-label="展开或收起快切" aria-expanded="true">
-                                <i class="fa-solid fa-chevron-up" aria-hidden="true"></i>
-                            </button>
-                        </div>
-                    </div>
+                    <div class="aqs-quick-head aqs-api-embed-head"></div>
                     <div id="aqs_api_embed_body" class="aqs-api-embed-body"></div>
-                    <div class="aqs-api-embed-foot"><span class="aqs-note">点站点或模型以切换 · 在「扩展」中管理站点</span></div>
                 </div>
             `);
+            applyTheme(box);
             const title = host.children('h3').first();
             if (title.length) title.after(box);
             else host.prepend(box);
-            box.find('#aqs_api_embed_locate').on('click', () => locateCurrent('embed'));
+            const bar = addQuickSearch(box.children('.aqs-quick-head'), 'embed');
+            $('<span id="aqs_api_embed_count" class="aqs-chip aqs-chip-dim">空</span>').appendTo(bar);
+            $('<button type="button" id="aqs_api_embed_toggle" class="aqs-btn" aria-label="展开或收起快切" aria-expanded="true"><i class="fa-solid fa-chevron-up" aria-hidden="true"></i></button>').appendTo(bar);
             box.find('#aqs_api_embed_toggle').on('click', () => setEmbedCollapsed(!box.hasClass('aqs-collapsed')));
             if (settings.embedCollapsed) setEmbedCollapsed(true);
+            sizeDrawerSurfaces();
             renderApiEmbed();
             return true;
         }
@@ -2349,7 +2360,7 @@
                 if (e.type === 'touchstart' && window.PointerEvent) return;
                 const $t = $(e.target);
                 // 模型选择弹窗 / 设置区交互时不要误关快切
-                if ($t.closest('#aqs_quick_panel, #aqs_wand_btn, #aqs_model_modal, .aqs-settings').length) return;
+                if ($t.closest('#aqs_quick_panel, #aqs_wand_btn, #aqs_model_modal, .aqs-card-popover, .aqs-settings').length) return;
                 closeQuickPanel();
             });
             $(document).on('keydown.aqs_qp', (e) => {
@@ -2359,6 +2370,7 @@
             });
             // 视口变化时若面板开着，重算位置（旋转平板最容易歪）
             const onVp = () => {
+                sizeDrawerSurfaces();
                 const panel = $('#aqs_quick_panel');
                 if (!panel.is(':visible')) return;
                 const anchor = document.getElementById('aqs_wand_btn');
@@ -2383,6 +2395,7 @@
             }
             // 挂到 <html>，与模型弹窗一致，避免被 #extensionsMenu 的 stacking / overflow 裁切遮挡
             $panel = $('<div id="aqs_quick_panel" style="display:none;" role="dialog" aria-label="API 快切"></div>');
+            applyTheme($panel);
             $(document.documentElement).append($panel);
             // 面板不在魔法棒菜单 DOM 内；若不拦截冒泡，酒馆会当成「点菜单外」把整菜单关掉
             // X / 列表点击只应关快切或切站，不能连带关魔法棒
@@ -2473,7 +2486,16 @@
             activeProfileId = profile.id;
             rememberRecent(profile);
             renderAll();
-            if (draft) startEdit(profile);
+            if (draft && !formComposing) startEdit(profile);
+            else if (draft) {
+                const revision = formRevision;
+                $('#aqs_form_shell').one('compositionend.aqsBinding', () => {
+                    // Let the composition's final input event apply before considering the binding snapshot.
+                    setTimeout(() => {
+                        if (revision === formRevision && settings.profiles.includes(profile)) startEdit(profile);
+                    }, 0);
+                });
+            }
             // A form saves the user's model choices as entered. Only infer a model for native sync.
             let suffix = draft ? '' : snap.model ? '未验证模型，未自动添加。' : '未选择模型。';
             if (!draft && snap.model && !needsKey) {
@@ -2715,6 +2737,7 @@
             $(document).off('click.aqs_api_drawer').on('click.aqs_api_drawer', '#API-status-top, #sys-settings-button .drawer-toggle', () => {
                 setTimeout(() => {
                     ensureApiEmbed();
+                    sizeDrawerSurfaces();
                     renderApiEmbed();
                 }, 50);
             });
@@ -2736,17 +2759,20 @@
                   <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
                 </div>
                 <div class="inline-drawer-content">
-                  <div class="aqs-sys-bar">
+                  <div class="aqs-settings-layout">
+                  <div class="aqs-settings-head"><div class="aqs-sys-bar">
                     <span class="aqs-sys-ver">v${VERSION}</span>
                     <span class="aqs-sys-spacer"></span>
+                    <button id="aqs_theme_toggle" class="aqs-btn" type="button"><i class="fa-solid" aria-hidden="true"></i></button>
                     <div id="aqs_update_btn" class="menu_button menu_button_icon aqs-btn" title="检查 / 安装更新">
                       <i class="fa-solid fa-satellite-dish"></i> 检查更新
                     </div>
                   </div>
-                  <hr class="aqs-hr">
-                  <div id="aqs_profile_list"></div>
-                  <hr class="aqs-hr">
-                  <section class="aqs-form-card" aria-labelledby="aqs_form_title">
+                  <div class="aqs-settings-toolbar"><button type="button" id="aqs_add_btn" class="aqs-btn aqs-btn-primary">+ 新增</button></div>
+                  </div>
+                  <div class="aqs-settings-scroll">
+                  <div id="aqs_create_slot">
+                  <section id="aqs_form_shell" class="aqs-form-card" aria-labelledby="aqs_form_title" hidden>
                     <div class="aqs-form-header">
                       <h4 class="aqs-form-title" id="aqs_form_title">新增站点</h4>
                       <button type="button" id="aqs_fill_current" class="aqs-btn">用当前连接填入</button>
@@ -2767,7 +2793,6 @@
                       <div class="aqs-field aqs-field-wide">
                         <div class="aqs-field-header"><label for="aqs_model">模型 ID <small>首个为默认</small></label><button type="button" id="aqs_fetch_models" class="aqs-btn"><i class="fa-solid fa-list" aria-hidden="true"></i> 获取模型</button></div>
                         <textarea id="aqs_model" class="text_pole" rows="2" placeholder="可填写多个，用换行或逗号分隔" autocomplete="off" spellcheck="false"></textarea>
-                        <div id="aqs_vertexai_model_presets" class="aqs-model-presets" style="display:none;">${COMMON_VERTEX_MODELS.map((m) => `<button type="button" class="aqs-btn aqs-model-preset" data-model="${m}">${m}</button>`).join('')}</div>
                       </div>
                     </div>
                     <div class="aqs-field-label">分组 · 可选</div>
@@ -2777,9 +2802,12 @@
                     <div class="aqs-form-btns">
                       <button type="button" id="aqs_save" class="aqs-btn aqs-btn-primary"><i class="fa-solid fa-plus" aria-hidden="true"></i> 保存站点</button>
                       <button type="button" id="aqs_save_use" class="aqs-btn">保存并切换</button>
-                      <button type="button" id="aqs_cancel_edit" class="aqs-btn" style="display:none;">取消编辑</button>
+                      <button type="button" id="aqs_cancel_edit" class="aqs-btn" style="display:none;">取消</button>
                     </div>
                   </section>
+                  </div>
+                  <div id="aqs_profile_list"></div>
+                  <footer class="aqs-settings-foot">
                   <label class="aqs-check-row">
                     <input id="aqs_auto_sync_native" type="checkbox">
                     <span>点酒馆的「连接」时自动同步自定义站点</span>
@@ -2796,15 +2824,14 @@
                   </div>
                   <span id="aqs_sync_feedback" class="aqs-note" role="status"></span>
                   <div class="aqs-io-btns">
-                    <button type="button" id="aqs_export" class="menu_button aqs-btn">导出配置</button>
-                    <button type="button" id="aqs_export_full" class="menu_button aqs-btn" title="包含明文 API Key">完整备份</button>
-                    <button type="button" id="aqs_import" class="menu_button aqs-btn">导入</button>
+                    <button type="button" id="aqs_export" class="aqs-btn">导出配置</button>
+                    <button type="button" id="aqs_export_full" class="aqs-btn" title="包含明文 API Key">完整备份</button>
+                    <button type="button" id="aqs_import" class="aqs-btn">导入</button>
                     <input id="aqs_import_file" type="file" accept="application/json,.json" style="display:none;">
                   </div>
-                  <span class="aqs-note">
-                    手机端主入口：点顶部「插头 / API Connections」即可快切；魔法棒菜单为快捷入口。
-                    切换后请查看酒馆连接状态；模型列表可读不代表聊天一定可用。
-                  </span>
+                  </footer>
+                  </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -2818,17 +2845,27 @@
             // TT 可把抽屉暂时停放在离线 DOM 中，复用原表单避免重复 ID 和丢失草稿。
             if (!settingsPanel) {
                 settingsPanel = $(html);
+                applyTheme(settingsPanel);
                 container.prepend(settingsPanel);
+                const toolbar = settingsPanel.find('.aqs-settings-toolbar');
+                toolbar.prepend(addSearch(toolbar, 'settings'));
+                sizeDrawerSurfaces();
                 bindSettingsUi();
                 renderList();
             } else if (!container[0].contains(settingsPanel[0])) {
                 container.prepend(settingsPanel);
+                sizeDrawerSurfaces();
                 renderList();
             }
         }
         let settingsPanel;
 
         function bindSettingsUi() {
+            $('#aqs_theme_toggle').on('click.aqs', () => {
+                settings.theme = settings.theme === 'dark' ? 'light' : 'dark';
+                applyTheme();
+                save();
+            });
             $('#aqs_bind_native_key').prop('hidden', !TT).on('click.aqs', showNativeKeyPicker);
             $('#aqs_native_key_select').on('change.aqs', function () { $('#aqs_native_key_apply').prop('disabled', !this.value); });
             $('#aqs_native_key_apply').on('click.aqs', applyNativeKeyBinding);
@@ -2838,11 +2875,6 @@
             $('#aqs_name, #aqs_url, #aqs_key, #aqs_model, #aqs_group, #aqs_api_format, #aqs_source, #aqs_vertexai_auth_mode, #aqs_vertexai_region').on('input.aqs change.aqs', () => { formRevision++; });
             $('#aqs_source, #aqs_vertexai_auth_mode').on('change.aqs', syncFormVisibility);
             $('#aqs_url, #aqs_key').on('input.aqs', refreshFormKeyState);
-            $('#aqs_vertexai_model_presets').on('click.aqs', '.aqs-model-preset', function () {
-                const model = String($(this).data('model') || '').trim();
-                if (model) appendModelToInput('#aqs_model', model);
-            });
-
             $('#aqs_key_toggle').on('click.aqs', function () {
                 const field = $('#aqs_key');
                 const visible = field.attr('type') === 'password';
@@ -2877,7 +2909,14 @@
                 $('#aqs_form_hint').text('已填入当前地址、接口格式和模型，API Key 不会从酒馆密钥库复制。');
             });
             syncFormVisibility();
-            $('#aqs_cancel_edit').off('click.aqs').on('click.aqs', resetForm);
+            $('#aqs_add_btn').on('click.aqs', openCreateForm);
+            $('#aqs_form_shell').on('compositionstart.aqs', () => { formComposing = true; })
+                .on('compositionend.aqs', () => { formComposing = false; });
+            $('#aqs_cancel_edit').off('click.aqs').on('click.aqs', () => {
+                if (formComposing || !confirmDiscardDraft()) return;
+                resetForm();
+                renderList();
+            });
             $('#aqs_export').off('click.aqs').on('click.aqs', () => exportProfiles());
             $('#aqs_export_full').off('click.aqs').on('click.aqs', () => exportProfiles(true));
             $('#aqs_import').off('click.aqs').on('click.aqs', () => $('#aqs_import_file').trigger('click'));
@@ -2886,12 +2925,24 @@
                 this.value = '';
             });
             $('#aqs_fetch_models').off('click.aqs').on('click.aqs', () => {
+                const source = normalizeSource($('#aqs_source').val());
                 const url = formUrl();
-                const editing = settings.profiles.find(p => p.id === editingId && normUrl(p.url) === url);
-                openModelPicker(url, $('#aqs_key').val(), (m) => {
-                    const list = appendModelToInput('#aqs_model', m);
-                    toastr.success('已加入：' + m + (list.length > 1 ? '（共 ' + list.length + ' 个模型）' : ''), 'API 快切');
-                }, $('#aqs_key').val() ? undefined : editing?.nativeKeyId, $('#aqs_api_format').val() || editing?.apiFormat || DEFAULT_CUSTOM_FORMAT);
+                const key = $('#aqs_key').val();
+                const editing = settings.profiles.find(p => p.id === editingId);
+                const connection = editing && { ...editing };
+                const savedModels = editing && JSON.stringify(profileModels(editing));
+                const revision = formRevision;
+                const currentModels = splitModelValues($('#aqs_model').val());
+                openModelPicker({
+                    source, url, key,
+                    nativeKeyId: !key && normUrl(editing?.url) === url ? editing?.nativeKeyId : undefined,
+                    apiFormat: $('#aqs_api_format').val() || editing?.apiFormat || DEFAULT_CUSTOM_FORMAT,
+                    currentModels,
+                    defaultModel: currentModels[0],
+                    isCurrent: () => formRevision === revision && (!editing || (settings.profiles.includes(editing)
+                        && sameConnection(editing, connection) && JSON.stringify(profileModels(editing)) === savedModels)),
+                    onConfirm: models => $('#aqs_model').val(models.join('\n')).trigger('input').trigger('change'),
+                });
             });
             $('#aqs_auto_sync_native')
                 .prop('checked', !!settings.autoSyncNative)

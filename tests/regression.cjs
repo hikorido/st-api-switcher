@@ -25,6 +25,7 @@ async function setup(page, { lateWand = false } = {}) {
         let persisted = {};
         try { persisted = JSON.parse(localStorage.getItem('aqs-regression-state') || '{}') || {}; } catch { /* fresh fixture */ }
         const state = window.testState = {
+            theme: persisted.theme, quickModelCols: persisted.quickModelCols,
             profiles: persisted.profiles || profiles, connects: [], lookup: [], requests: [], nextId: 0, suspended: 0,
             validationAttempts: 0, suppressedValidations: 0, automaticValidations: 0,
             secrets: persisted.secrets || [{ id: 'native', value: 'native-test', label: '我的 API 快切备用', active: true }],
@@ -32,6 +33,10 @@ async function setup(page, { lateWand = false } = {}) {
             vertexApiKey: persisted.vertexApiKey || '',
             nativeWriteId: (persisted.secrets || []).filter(item => String(item.id).startsWith('native-written-')).length,
             rotations: [], persistedProfiles: null, secretStateRefreshes: 0,
+        };
+        const persistFixture = () => {
+            const { theme, quickModelCols, profiles, secrets } = state;
+            localStorage.setItem('aqs-regression-state', JSON.stringify({ theme, quickModelCols, profiles, secrets }));
         };
         window.__TAURITAVERN__ = {};
         const bus = new EventTarget();
@@ -48,7 +53,7 @@ async function setup(page, { lateWand = false } = {}) {
             saveSettingsDebounced() {
                 state.settingsSaves = (state.settingsSaves || 0) + 1;
                 state.persistedProfiles = JSON.parse(JSON.stringify(state.profiles));
-                localStorage.setItem('aqs-regression-state', JSON.stringify({ profiles: state.profiles, secrets: state.secrets }));
+                persistFixture();
             },
             getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
         };
@@ -60,7 +65,7 @@ async function setup(page, { lateWand = false } = {}) {
             state.rotations.push({ key, id });
             for (const entry of state.secrets) entry.active = entry.id === id;
             state.secretStateRefreshes++;
-            localStorage.setItem('aqs-regression-state', JSON.stringify({ profiles: state.profiles, secrets: state.secrets }));
+            persistFixture();
             $('#main_api').trigger('change');
             eventSource.emit('secret_rotated', key);
         };
@@ -86,7 +91,7 @@ async function setup(page, { lateWand = false } = {}) {
                     for (const entry of state.secrets) entry.active = false;
                     const id = 'native-written-' + (++state.nativeWriteId);
                     state.secrets.push({ id, value: key, label: 'TT 原生保存', active: true });
-                    localStorage.setItem('aqs-regression-state', JSON.stringify({ profiles: state.profiles, secrets: state.secrets }));
+                    persistFixture();
                     $('#api_key_custom').val('').trigger('input');
                     eventSource.emit('secret_written', 'api_key_custom');
                 };
@@ -165,7 +170,7 @@ async function setup(page, { lateWand = false } = {}) {
                 for (const entry of state.secrets) entry.active = false;
                 const id = 'fixture-' + ++state.nextId;
                 state.secrets.push({ id, value: body.value, label: body.label, active: true });
-                localStorage.setItem('aqs-regression-state', JSON.stringify({ profiles: state.profiles, secrets: state.secrets }));
+                persistFixture();
                 return json({ id });
             }
             if (url.endsWith('/secrets/rotate')) {
@@ -173,13 +178,13 @@ async function setup(page, { lateWand = false } = {}) {
                 if (state.holdRotate) await new Promise(resolve => { state.releaseRotate = resolve; });
                 state.rotations.push({ key: body.key, id: body.id });
                 for (const item of state.secrets) item.active = item.id === body.id;
-                localStorage.setItem('aqs-regression-state', JSON.stringify({ profiles: state.profiles, secrets: state.secrets }));
+                persistFixture();
                 return json({ ok: true });
             }
             if (url.endsWith('/secrets/delete')) {
                 assertSpecific(body.id);
                 state.secrets = state.secrets.filter(item => item.id !== body.id);
-                localStorage.setItem('aqs-regression-state', JSON.stringify({ profiles: state.profiles, secrets: state.secrets }));
+                persistFixture();
                 return json({ ok: true });
             }
             if (url.endsWith('/chat-completions/status')) {
@@ -231,10 +236,15 @@ async function setup(page, { lateWand = false } = {}) {
         testState.wandMenu = menu;
     });
     await page.addScriptTag({ path: process.env.AQS_BASELINE_JS || path.join(root, 'index.js') });
-    await page.locator(lateWand ? '#aqs_save' : '#aqs_wand_btn').waitFor(timeout);
+    await page.locator(lateWand ? '#aqs_add_btn' : '#aqs_wand_btn').waitFor(timeout);
 }
 
 async function bounds(page, selector, width, height, top = 0) {
+    await wait(page, ({ selector, width, height, top }) => {
+        const box = document.querySelector(selector)?.getBoundingClientRect();
+        return box?.width > 0 && box.height > 0 && box.left >= -1 && box.top >= top - 1
+            && box.right <= width + 1 && box.bottom <= height + top + 1;
+    }, { selector, width, height, top });
     const box = await page.locator(selector).boundingBox(timeout);
     assert.ok(box && box.width > 0 && box.height > 0, selector + ' has a visible box');
     assert.ok(box.x >= -1 && box.y >= top - 1 && box.x + box.width <= width + 1 && box.y + box.height <= height + top + 1,
@@ -251,6 +261,24 @@ async function switchAndWait(page, name, count) {
     }
 }
 
+async function openCardAction(page, card, action) {
+    await activate(card.getByRole('button', { name: '站点操作' }));
+    await activate(page.locator('.aqs-card-popover').getByRole('button', { name: action, exact: true }));
+}
+
+async function openNewSite(page) {
+    const search = page.locator('.aqs-settings-toolbar input');
+    const measure = () => search.evaluate(el => {
+        const { x, y, width } = el.getBoundingClientRect();
+        const drawer = el.closest('.aqs-settings-layout').getBoundingClientRect();
+        return [x - drawer.x, y - drawer.y, width];
+    });
+    const before = await measure();
+    await activate(page.locator('#aqs_add_btn'));
+    assert.deepEqual(await measure(), before);
+    await page.locator('#aqs_create_slot #aqs_form_shell').waitFor(timeout);
+}
+
 const scenarios = {
     async search(page) {
         await activate(page.locator('#aqs_wand_btn'));
@@ -259,13 +287,14 @@ const scenarios = {
         assert.equal(await field.inputValue(), 'Beta');
         assert.equal(await field.evaluate(el => el === document.activeElement), true);
         assert.equal(await page.locator('#aqs_embed_search input').inputValue(), 'Beta');
-        assert.equal(await page.locator('#aqs_profile_list input').inputValue(), 'Beta');
+        assert.equal(await page.locator('.aqs-settings-toolbar input').inputValue(), 'Beta');
         assert.equal(await page.locator('#aqs_api_embed_body .aqs-qp-item').count(), 1);
         await activate(page.getByRole('button', { name: '关闭快切' }));
         assert.equal(await page.locator('#aqs_quick_panel').isVisible(), false);
         assert.equal(await page.locator('#extensionsMenu').isVisible(), true);
     },
     async viewport(page, size, _alternate, touch) {
+        await openNewSite(page);
         await page.locator('#aqs_url').fill('https://models.invalid/v1', timeout);
         await page.locator('#aqs_key').fill('fixture-own');
         await activate(page.locator('#aqs_fetch_models'));
@@ -296,7 +325,8 @@ const scenarios = {
         }));
         assert.equal(await page.locator('#aqs_model').inputValue(), '');
         await page.locator('.aqs-modal-filter').fill('model-19');
-        await activate(page.locator('.aqs-modal-item'));
+        await activate(page.getByRole('checkbox', { name: 'fixture-model-19' }));
+        await activate(page.getByRole('button', { name: '确认', exact: true }));
         assert.equal(await page.locator('#aqs_model').inputValue(), 'fixture-model-19');
         assert.equal(await page.locator('#aqs_model_modal').count(), 0);
         assert.equal(await page.evaluate(() => document.body.style.overflow), '');
@@ -315,6 +345,7 @@ const scenarios = {
         assert.equal(await page.evaluate(() => testState.connects.length), 3);
     },
     async lookup(page) {
+        await openNewSite(page);
         await page.locator('#aqs_url').fill('https://models.invalid/v1', timeout);
         await page.locator('#aqs_key').fill('fixture-own');
         await page.evaluate(() => { testState.delayLookup = true; });
@@ -339,6 +370,25 @@ const scenarios = {
             && call.proxy_password === 'fixture-own'
             && !Object.hasOwn(call, 'custom_include_headers')
             && !Object.hasOwn(call, 'secret_id')));
+        await page.evaluate(() => { testState.denyLookup = false; });
+        const draft = page.locator('#aqs_model');
+        await draft.fill('manual-alias\nfixture-model-01');
+        await activate(page.locator('#aqs_fetch_models'));
+        await page.getByText('手动保留', { exact: true }).waitFor(timeout);
+        assert.equal(await page.getByRole('checkbox', { name: 'fixture-model-01', exact: true }).isChecked(), true);
+        const search = page.getByRole('searchbox', { name: '搜索模型' });
+        await search.fill('fixture-model-19');
+        await search.press('Enter');
+        await activate(page.getByRole('button', { name: '设为默认：fixture-model-19' }));
+        await activate(page.getByRole('button', { name: '确认', exact: true }));
+        assert.equal(await draft.inputValue(), 'fixture-model-19\nmanual-alias\nfixture-model-01');
+
+        await activate(page.locator('#aqs_fetch_models'));
+        await page.getByText('手动保留', { exact: true }).waitFor(timeout);
+        await page.evaluate(() => $('#aqs_model').val('updated-draft').trigger('input'));
+        await activate(page.getByRole('button', { name: '确认', exact: true }));
+        assert.equal(await draft.inputValue(), 'updated-draft');
+        assert.equal(await page.locator('#aqs_model_modal').count(), 0);
     },
     async drawers(page, size, alternate) {
         await activate(page.locator('#aqs_wand_btn'));
@@ -346,6 +396,7 @@ const scenarios = {
         await bounds(page, '#aqs_quick_panel', alternate.width, alternate.height);
         await page.setViewportSize(size);
         await bounds(page, '#aqs_quick_panel', size.width, size.height);
+        await openNewSite(page);
         await page.locator('#aqs_url').fill('https://draft.invalid/v1');
         await page.evaluate(() => {
             for (const selector of ['#extensions_settings2', '#extensionsMenu', '#rm_api_block']) {
@@ -361,9 +412,9 @@ const scenarios = {
         await activate(page.locator('#aqs_wand_btn'));
         assert.equal(await page.locator('#aqs_quick_panel').isVisible(), false);
         await activate(page.locator('#aqs_api_embed_toggle'));
-        assert.equal(await page.locator('#aqs_embed_search').isVisible(), false);
+        assert.equal(await page.locator('#aqs_embed_search input').isVisible(), false);
         await activate(page.locator('#aqs_api_embed_toggle'));
-        assert.equal(await page.locator('#aqs_embed_search').isVisible(), true);
+        assert.equal(await page.locator('#aqs_embed_search input').isVisible(), true);
     },
     async wandHost(page) {
         await setup(page, { lateWand: true });
@@ -404,23 +455,37 @@ const scenarios = {
         await page.locator('#aqs_url').fill(host);
         await activate(page.locator('#aqs_save'));
         const card = page.locator('#aqs_profile_list .aqs-card').filter({ hasText: 'Beta' });
-        if (!(await card.locator('.aqs-card-models').count())) await activate(card.getByRole('button', { name: '模型', exact: true }));
-        await card.locator('.aqs-model-choice').first().waitFor(timeout);
+        await page.setViewportSize({ width: 240, height: 380 });
+        const embed = page.locator('#aqs_api_embed');
+        await embed.evaluate(el => { el.style.width = '240px'; });
+        const beta = embed.locator('[data-profile-id="beta"] .aqs-qp-item');
+        await activate(beta);
+        const grid = embed.locator('.aqs-qp-model-list');
+        assert.equal(await grid.getAttribute('data-cols'), '2');
+        await activate(embed.getByRole('button', { name: '切换到单列' }));
+        const choice = grid.locator('.aqs-qp-name').first();
+        assert.equal(await choice.innerText(), model);
+        assert.equal(await choice.evaluate(el => el.scrollWidth <= el.clientWidth && getComputedStyle(el).whiteSpace === 'normal'), true);
+        await activate(page.locator('#aqs_wand_btn'));
+        await bounds(page, '#aqs_quick_panel', 240, 380);
+        assert.equal(await page.locator('#aqs_quick_panel .aqs-qp-model-list .aqs-qp-name').first().innerText(), model);
+        assert.equal(await page.locator('#aqs_quick_panel .aqs-qp-model-list').getAttribute('data-cols'), '1');
+        await activate(page.locator('#aqs_quick_close'));
+        await activate(card.getByRole('button', { name: '编辑' }));
+        assert.equal(await card.locator('#aqs_url').inputValue(), host);
         const dimensions = await card.evaluate(el => {
-            const within = (node) => node.scrollWidth <= node.clientWidth + 1;
+            const within = node => node.scrollWidth <= node.clientWidth + 1;
             const drawer = el.closest('#extensions_settings2');
-            const button = el.querySelector('.aqs-model-choice');
-            const btns = el.querySelector('.aqs-card-btns');
-            const last = btns.lastElementChild.getBoundingClientRect();
-            const row = btns.getBoundingClientRect();
+            const io = [...drawer.querySelectorAll('.aqs-io-btns button')].map(button => button.getBoundingClientRect());
             return {
                 drawer: within(drawer), card: within(el), url: within(el.querySelector('.aqs-card-url')),
-                models: within(button.parentElement) && within(button), wrapped: button.offsetHeight > 50,
-                actions: last.left >= row.left && last.right <= row.right + 1 && last.width >= 24,
+                io: io.every(button => button.top === io[0].top),
             };
         });
-        assert.deepEqual(dimensions, { drawer: true, card: true, url: true, models: true, wrapped: true, actions: true });
+        assert.deepEqual(dimensions, { drawer: true, card: true, url: true, io: true });
         assert.ok((await card.boundingBox()).width <= Math.min(240, size.width));
+        await setup(page);
+        assert.equal(await page.locator('#aqs_api_embed .aqs-cols-toggle').getAttribute('aria-pressed'), 'true');
     },
     async bindingTargets(page) {
         await switchAndWait(page, 'Alpha', 1);
@@ -430,6 +495,7 @@ const scenarios = {
         const apply = page.locator('#aqs_native_key_apply');
         const feedback = page.locator('#aqs_sync_feedback');
         const cards = page.locator('#aqs_profile_list .aqs-card');
+        await openNewSite(page);
         await page.locator('#aqs_name').fill('Same URL, second site');
         await page.locator('#aqs_url').fill(initial[0].url);
         await page.locator('#aqs_model').fill('typed-model');
@@ -659,6 +725,7 @@ const scenarios = {
             testState.nativeModels ||= {};
             testState.nativeModels['https://draft-bound.invalid/v1'] = ['draft-model'];
         });
+        await openNewSite(page);
         await page.locator('#aqs_name').fill('Draft bound');
         await page.locator('#aqs_url').fill('https://draft-bound.invalid/v1/chat/completions');
         await page.locator('#aqs_key').fill('stale-form-key');
@@ -706,7 +773,7 @@ const scenarios = {
             return [p.nativeKeyId, p.needsKey];
         }), ['', true]);
         const beforeBlockedUse = await page.evaluate(() => testState.connects.length);
-        await activate(page.locator('#aqs_profile_list .aqs-card').filter({ hasText: 'bound.invalid' }).getByRole('button', { name: '使用' }));
+        await activate(renewedBoundCard.getByRole('button', { name: '使用' }));
         await wait(page, () => testState.lastToast?.level === 'error');
         assert.equal(await page.evaluate(() => testState.connects.length), beforeBlockedUse);
 
@@ -718,6 +785,7 @@ const scenarios = {
     },
     async newSite(page) {
         await switchAndWait(page, 'Alpha', 1);
+        await openNewSite(page);
         await activate(page.locator('#aqs_fill_current'));
         assert.equal(await page.locator('#aqs_url').inputValue(), initial[0].url);
         assert.equal(await page.locator('#aqs_model').inputValue(), initial[0].model);
@@ -734,18 +802,16 @@ const scenarios = {
     },
     async groupScroll(page) {
         const group = page.locator('#aqs_profile_list .aqs-group-head').first();
-        const before = await group.evaluate(head => {
-            const scroller = document.querySelector('#extensions_settings2');
-            scroller.style.cssText = 'height:250px;overflow:auto';
-            scroller.scrollTop = head.offsetTop - scroller.offsetTop - 35;
-            return scroller.scrollTop;
-        });
+        const scroller = page.locator('.aqs-settings-scroll');
+        await scroller.evaluate(el => { el.style.maxHeight = '175px'; });
+        await group.scrollIntoViewIfNeeded();
+        const before = await scroller.evaluate(el => el.scrollTop);
         assert.ok(before > 0);
         await activate(group);
         assert.equal(await group.getAttribute('aria-expanded'), 'false');
         await activate(group);
         assert.equal(await group.getAttribute('aria-expanded'), 'true');
-        assert.equal(await page.locator('#extensions_settings2').evaluate(el => el.scrollTop), before);
+        assert.equal(await scroller.evaluate(el => el.scrollTop), before);
     },
     async locateAndTheme(page, size) {
         await switchAndWait(page, 'Alpha', 1);
@@ -762,9 +828,9 @@ const scenarios = {
         await activate(page.locator('#aqs_wand_btn'));
         await bounds(page, '#aqs_quick_panel', size.width, size.height);
         for (const palette of [
-            { tint: 'rgba(97, 78, 64, 0.75)', text: 'rgb(240, 235, 230)', expected: [97, 78, 64] },
-            { tint: 'rgb(245, 232, 222)', text: 'rgb(31, 26, 23)', expected: [245, 232, 222] },
-            { tint: 'rgb(0, 0, 0)', text: 'rgb(223, 227, 233)', expected: [0, 0, 0] },
+            { tint: 'rgba(97, 78, 64, 0.75)', text: 'rgb(240, 235, 230)' },
+            { tint: 'rgb(245, 232, 222)', text: 'rgb(31, 26, 23)' },
+            { tint: 'rgb(0, 0, 0)', text: 'rgb(223, 227, 233)' },
             { tint: 'rgba(255, 255, 255, 0.1)', text: 'rgb(223, 227, 233)' },
             { tint: 'transparent', text: 'rgb(223, 227, 233)' },
             { tint: '', text: 'rgb(223, 227, 233)' },
@@ -797,22 +863,43 @@ const scenarios = {
                 const input = el.querySelector('input');
                 return {
                     bg, image: style.backgroundImage, blur: style.backdropFilter,
-                    title: ratio(bg, rgba(getComputedStyle(el.querySelector('.aqs-qp-title-text')).color)),
+                    title: ratio(bg, rgba(style.color)),
                     model: ratio(bg, rgba(getComputedStyle(el.querySelector('.aqs-qp-model')).color)),
                     search: ratio(rgba(getComputedStyle(input).backgroundColor), rgba(getComputedStyle(input, '::placeholder').color)),
                 };
             });
-            if (palette.expected) assert.ok(palette.expected.every((v, i) => Math.abs(v - appearance.bg[i]) <= 1));
-            assert.equal(appearance.bg[3], 255);
+            assert.deepEqual(appearance.bg, [244, 248, 251, 255]);
             assert.equal(appearance.image, 'none');
             assert.equal(appearance.blur, 'none');
             assert.ok(appearance.title >= 4.5 && appearance.model >= 4.5 && appearance.search >= 4.5, JSON.stringify(appearance));
         }
+        await activate(page.getByRole('button', { name: '关闭快切' }));
+        const toggle = page.locator('#aqs_theme_toggle');
+        await activate(toggle);
+        for (const selector of ['.aqs-settings', '#aqs_api_embed', '#aqs_quick_panel']) {
+            assert.equal(await page.locator(selector).getAttribute('data-aqs-theme'), 'dark');
+        }
+        await page.evaluate(() => {
+            const host = document.querySelector('#rm_api_block');
+            host.replaceWith(host.cloneNode(false));
+        });
+        await page.waitForSelector('#aqs_api_embed[data-aqs-theme="dark"]');
+        await openNewSite(page);
+        await page.locator('#aqs_url').fill('https://models.invalid/v1');
+        await page.locator('#aqs_key').fill('fixture-own');
+        await activate(page.locator('#aqs_fetch_models'));
+        assert.equal(await page.locator('#aqs_model_modal').getAttribute('data-aqs-theme'), 'dark');
+        await page.reload();
+        await setup(page);
+        assert.equal(await page.locator('.aqs-settings').getAttribute('data-aqs-theme'), 'dark');
+        await activate(toggle);
+        assert.equal(await page.locator('.aqs-settings').getAttribute('data-aqs-theme'), 'light');
     },
     async formatsAndSync(page) {
         const sharedUrl = 'https://shared-sync.invalid/v1';
         const addAndUse = async (name, apiFormat, key, model, expectedSource, count) => {
             const prior = await page.evaluate(() => ({ suppressed: testState.suppressedValidations, attempts: testState.validationAttempts }));
+            await openNewSite(page);
             await page.locator('#aqs_name').fill(name);
             await page.locator('#aqs_url').fill(sharedUrl);
             await page.locator('#aqs_key').fill(key);
@@ -829,6 +916,7 @@ const scenarios = {
         };
 
         await addAndUse('Shared Chat', 'openai_compat', 'plugin-chat-key', 'chat-model', 'custom', 1);
+        await openNewSite(page);
         await page.locator('#aqs_name').fill('Shared Claude');
         await page.locator('#aqs_url').fill(sharedUrl);
         await page.locator('#aqs_key').fill('native-claude-key');
@@ -879,13 +967,80 @@ const scenarios = {
         assert.ok(formatLookups.some(call => call.custom_api_format === 'claude_messages' && call.secret_id === 'native-written-1'));
     },
 
+    async largeLists(page, size) {
+        await page.evaluate(() => {
+            const profiles = Array.from({ length: 497 }, (_, n) => ({
+                id: 'bulk-' + n, name: 'Bulk ' + n, url: 'https://bulk-' + n + '.invalid/v1', model: 'bulk-model',
+            }));
+            localStorage.setItem('aqs-regression-state', JSON.stringify({ profiles: [...testState.profiles, ...profiles] }));
+        });
+        await setup(page);
+        assert.equal(await page.locator('#aqs_profile_list .aqs-card').count(), 500);
+        assert.equal(await page.locator('#aqs_api_embed .aqs-quick-site').count(), 500);
+        const alpha = page.locator('#aqs_profile_list .aqs-card').filter({ has: page.getByText('Alpha', { exact: true }) });
+        await page.evaluate(() => {
+            testState.delayLookup = true;
+            testState.nativeModels = { 'https://alpha.invalid/v1': Array.from({ length: 2000 }, (_, n) => 'option-' + n) };
+        });
+        await openCardAction(page, alpha, '检查模型列表');
+        await wait(page, () => typeof testState.releaseLookup === 'function');
+        await activate(alpha.getByRole('button', { name: '编辑' }));
+        const editor = alpha.locator('#aqs_name');
+        await editor.selectText();
+        const cdp = await page.context().newCDPSession(page);
+        await editor.evaluate(input => {
+            testState.editorNode = input;
+            testState.compositionEnds = 0;
+            input.addEventListener('compositionend', () => { testState.compositionEnds++; });
+            testState.otherCard = [...document.querySelectorAll('.aqs-card')].find(card => card.querySelector('.aqs-card-name').textContent === 'Beta');
+        });
+        await cdp.send('Input.imeSetComposition', { text: '还在组词', selectionStart: 4, selectionEnd: 4 });
+        await page.evaluate(() => {
+            testState.statusStart = performance.now();
+            testState.releaseLookup();
+        });
+        await wait(page, () => testState.profiles.find(p => p.id === 'alpha').lastCheck?.count === 2000);
+        const preserved = await page.evaluate(() => ({
+            editor: document.querySelector('#aqs_name') === testState.editorNode && testState.editorNode === document.activeElement,
+            card: testState.otherCard.isConnected,
+            compositionEnds: testState.compositionEnds,
+            statusMs: Math.round(performance.now() - testState.statusStart),
+        }));
+        assert.equal(preserved.editor, true);
+        assert.equal(preserved.card, true);
+        assert.equal(preserved.compositionEnds, 0);
+        assert.equal(await editor.inputValue(), '还在组词');
+        await cdp.send('Input.insertText', { text: '完成组词' });
+        assert.equal(await editor.inputValue(), '完成组词');
+        assert.equal(await page.evaluate(() => testState.compositionEnds), 1);
+
+        const search = page.locator('.aqs-settings-toolbar input');
+        const searchMs = await search.evaluate(input => {
+            const start = performance.now();
+            input.focus();
+            input.value = 'Bulk 49';
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            return Math.round(performance.now() - start);
+        });
+        assert.equal(await search.evaluate(el => document.activeElement === el), true);
+        assert.equal(await editor.inputValue(), '完成组词');
+        await search.fill('');
+        await page.evaluate(() => { testState.delayLookup = false; });
+        await openCardAction(page, alpha, '拉取勾选模型');
+        await wait(page, () => document.querySelectorAll('.aqs-modal-item').length === 2001);
+        await page.getByRole('searchbox', { name: '搜索模型' }).fill('option-1999');
+        assert.equal(await page.locator('.aqs-modal-item:visible').count(), 1);
+        await page.keyboard.press('Escape');
+        console.log('Large lists ' + size.width + '×' + size.height + ': filter ' + searchMs + ' ms, status ' + preserved.statusMs + ' ms');
+    },
+
     async connectionCheck(page) {
         await switchAndWait(page, 'Alpha', 1);
         const alpha = page.locator('#aqs_profile_list .aqs-card').filter({ hasText: 'Alpha' }).first();
         const before = await page.evaluate(() => ({ model: testState.profiles.find(p => p.name === 'Alpha').model, current: testState.context.chatCompletionSettings }));
-        await activate(alpha.getByRole('button', { name: '检查模型列表' }));
+        await openCardAction(page, alpha, '检查模型列表');
         await wait(page, () => testState.profiles.find(p => p.name === 'Alpha').lastCheck?.ok === true);
-        assert.match(await alpha.innerText(), /列表可读 · 28 模型/);
+        assert.match(await alpha.innerText(), /28模型✓/);
         const after = await page.evaluate(() => ({ model: testState.profiles.find(p => p.name === 'Alpha').model, current: testState.context.chatCompletionSettings, connects: testState.connects.length }));
         assert.equal(after.model, before.model);
         assert.deepEqual(after.current, before.current);
@@ -893,17 +1048,65 @@ const scenarios = {
         const check = await page.evaluate(() => testState.profiles.find(p => p.name === 'Alpha').lastCheck);
         assert.deepEqual(Object.keys(check).sort(), ['at', 'count', 'ok']);
         await page.evaluate(() => { testState.denyLookup = true; });
-        await activate(alpha.getByRole('button', { name: '检查模型列表' }));
+        await openCardAction(page, alpha, '检查模型列表');
         await wait(page, () => testState.profiles.find(p => p.name === 'Alpha').lastCheck?.ok === false);
         const failed = await page.evaluate(() => testState.profiles.find(p => p.name === 'Alpha').lastCheck);
         assert.deepEqual(Object.keys(failed).sort(), ['at', 'count', 'ok']);
         assert.equal(Object.hasOwn(failed, 'error'), false);
         assert.equal(await page.evaluate(() => testState.connects.length), 1);
     },
+    async cardMenu(page, size) {
+        const card = page.locator('#aqs_profile_list .aqs-card').filter({ has: page.getByText('Alpha', { exact: true }) });
+        await activate(card.getByRole('button', { name: '编辑' }));
+        await page.locator('#aqs_model').fill('model-a\nsecondary-model');
+        await activate(page.locator('#aqs_save'));
+        const trigger = card.getByRole('button', { name: '站点操作' });
+        const menu = page.locator('.aqs-card-popover');
+        // A short host scrollport must not clip the portaled action menu.
+        await page.locator('.aqs-settings-scroll').evaluate(el => {
+            el.style.maxBlockSize = '95px';
+            el.scrollTop = el.scrollHeight;
+        });
+        await activate(trigger);
+        const box = await bounds(page, '.aqs-card-popover', size.width, size.height);
+        assert.ok(box.height > 95);
+        await activate(menu.getByRole('button', { name: '切换模型', exact: true }));
+        await activate(menu.getByRole('button', { name: 'secondary-model', exact: true }));
+        await wait(page, () => testState.connects.at(-1)?.model === 'secondary-model');
+        assert.equal(await page.evaluate(() => testState.profiles.find(p => p.id === 'alpha').model), 'model-a');
+
+        const toggle = page.locator('#aqs_theme_toggle');
+        for (const theme of ['light', 'dark']) {
+            if (theme === 'dark') await activate(toggle);
+            await activate(trigger);
+            for (const label of ['检查模型列表', '删除站点']) {
+                const item = menu.getByRole('button', { name: label, exact: true });
+                const contrast = () => item.evaluate(el => {
+                    const relativeLuminance = rgb => rgb.match(/\d+/g).slice(0, 3).map(Number)
+                        .map(v => v / 255).map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4)
+                        .reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], 0);
+                    const style = getComputedStyle(el);
+                    const bg = style.backgroundColor === 'rgba(0, 0, 0, 0)' ? getComputedStyle(el.parentElement).backgroundColor : style.backgroundColor;
+                    const values = [relativeLuminance(style.color), relativeLuminance(bg)].sort((a, b) => a - b);
+                    return (values[1] + .05) / (values[0] + .05);
+                });
+                await page.mouse.move(0, 0);
+                assert.ok(await contrast() >= 4.5);
+                await item.hover();
+                assert.ok(await contrast() >= 4.5);
+                await page.mouse.down();
+                assert.ok(await contrast() >= 4.5);
+                await page.mouse.move(0, 0);
+                await page.mouse.up();
+            }
+            await page.keyboard.press('Escape');
+            assert.equal(await menu.count(), 0);
+        }
+    },
     async checkInvalidation(page) {
         await page.evaluate(() => { testState.delayLookup = true; });
         const alpha = page.locator('#aqs_profile_list .aqs-card').filter({ hasText: 'Alpha' }).first();
-        await activate(alpha.getByRole('button', { name: '检查模型列表' }));
+        await openCardAction(page, alpha, '检查模型列表');
         await wait(page, () => testState.lookup.length === 1);
         await activate(alpha.getByRole('button', { name: '编辑' }));
         await page.locator('#aqs_api_format').selectOption('openai_responses');
@@ -953,7 +1156,9 @@ const scenarios = {
         assert.equal(await page.locator('#aqs_key').getAttribute('type'), 'password');
         assert.equal(await page.locator('#aqs_key_toggle').isDisabled(), true);
         await page.locator('#aqs_url').fill('https://unbound.invalid/v1');
+        const discard = page.waitForEvent('dialog').then(dialog => dialog.accept());
         await activate(page.locator('#aqs_cancel_edit'));
+        await discard;
         await page.locator('#aqs_profile_list .aqs-card').filter({ hasText: 'Alpha' }).getByRole('button', { name: '编辑' }).click();
         assert.equal(await page.locator('#aqs_url').inputValue(), 'https://alpha.invalid/v1');
         assert.equal(await page.locator('#aqs_key_toggle').isDisabled(), true);
@@ -964,6 +1169,7 @@ const scenarios = {
     },
     async vertexSwitching(page) {
         // 1) Create Vertex AI (Service Account) profile via UI form
+        await openNewSite(page);
         await page.locator('#aqs_source').selectOption('vertexai');
         assert.equal(await page.locator('#aqs_url_field').isVisible(), false);
         assert.equal(await page.locator('#aqs_key_field').isVisible(), false);
@@ -975,13 +1181,17 @@ const scenarios = {
         await wait(page, () => testState.profiles.some(p => p.name === 'Vertex SA Pro' && p.source === 'vertexai'));
 
         // 2) Create Vertex AI (Express Mode) profile via UI form
+        await openNewSite(page);
         await page.locator('#aqs_source').selectOption('vertexai');
         await page.locator('#aqs_vertexai_auth_mode').selectOption('express');
         assert.equal(await page.locator('#aqs_key_field').isVisible(), true);
         await page.locator('#aqs_name').fill('Vertex Express Flash');
         await page.locator('#aqs_key').fill('AQ.Ab8TestExpressKey');
         await page.locator('#aqs_vertexai_region').fill('us-central1');
-        await page.locator('#aqs_model').fill('gemini-2.5-flash');
+        await activate(page.locator('#aqs_fetch_models'));
+        await activate(page.getByRole('button', { name: '设为默认：gemini-2.5-flash', exact: true }));
+        await activate(page.getByRole('button', { name: '确认', exact: true }));
+        assert.equal(await page.locator('#aqs_model').inputValue(), 'gemini-2.5-flash');
         await activate(page.locator('#aqs_save'));
         await wait(page, () => testState.profiles.some(p => p.name === 'Vertex Express Flash' && p.authMode === 'express'));
 
@@ -991,6 +1201,12 @@ const scenarios = {
 
         // 3) Switch to Vertex SA Pro -> custom model option created, SA JSON untouched, no Express key written
         const saCard = page.locator('#aqs_profile_list .aqs-card', { hasText: 'Vertex SA Pro' });
+        await openCardAction(page, saCard, '拉取勾选模型');
+        assert.equal(await page.getByRole('checkbox', { name: 'gemini-2.5-pro', exact: true }).isChecked(), true);
+        await activate(page.getByRole('checkbox', { name: 'gemini-2.5-flash', exact: true }));
+        await activate(page.getByRole('button', { name: '确认', exact: true }));
+        assert.deepEqual(await page.evaluate(() => testState.profiles.find(p => p.name === 'Vertex SA Pro').models),
+            ['gemini-2.5-pro', 'gemini-2.5-flash']);
         await activate(saCard.getByRole('button', { name: '使用' }));
         await wait(page, () => testState.context.chatCompletionSettings.chat_completion_source === 'vertexai'
             && testState.context.chatCompletionSettings.vertexai_model === 'gemini-2.5-pro');
@@ -1016,7 +1232,9 @@ const scenarios = {
         assert.equal(await page.evaluate(() => testState.vertexServiceAccountJson), '{"type":"service_account","project_id":"fixture-sa"}');
 
         // 5) Switch back to Custom (Alpha) and reload -> all profiles & SA JSON preserved
-        await switchAndWait(page, 'Alpha', 1);
+        await page.locator('#aqs_embed_search input').fill('Alpha');
+        const beforeCustom = await page.evaluate(() => testState.connects.length);
+        await switchAndWait(page, 'Alpha', beforeCustom + 1);
         assert.equal(await page.evaluate(() => testState.vertexServiceAccountJson), '{"type":"service_account","project_id":"fixture-sa"}');
         await page.reload();
         await setup(page);
@@ -1094,7 +1312,7 @@ async function main() {
                     document.documentElement.style.setProperty('--SmartThemeQuoteColor', accent);
                 }, theme);
                 const themeColor = await page.locator('#aqs_api_embed .aqs-qp-item').first().evaluate(el => getComputedStyle(el).color);
-                assert.equal(themeColor, theme.text);
+                assert.equal(themeColor, 'rgb(11, 49, 71)');
                 const alternate = device.touch ? { width: size.height, height: size.width } : { width: 1024, height: 768 };
                 await scenario(page, size, alternate, device.touch);
                 assert.deepEqual(errors, []);
