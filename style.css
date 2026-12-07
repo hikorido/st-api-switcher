@@ -532,3 +532,16 @@
     #aqs_model_modal.aqs-short input.text_pole.aqs-modal-filter { min-height: 32px; }
     #aqs_model_modal.aqs-short .aqs-modal-choice { min-height: 32px; }
 }
+
+/* Drawer shell follows the extension theme (header/background were host-colored). */
+.aqs-settings > .inline-drawer {
+    background: var(--aqs-bg);
+    border-radius: 12px;
+}
+.aqs-settings > .inline-drawer > .inline-drawer-header {
+    background: var(--aqs-bg);
+    color: var(--aqs-text);
+    border-radius: 12px;
+}
+.aqs-settings > .inline-drawer > .inline-drawer-header .inline-drawer-icon { color: var(--aqs-primary); }
+.aqs-settings > .inline-drawer > .inline-drawer-header .aqs-grad-icon { color: var(--aqs-primary); -webkit-text-fill-color: currentColor; background: none; }
