@@ -340,7 +340,7 @@ const scenarios = {
         assert.equal(state.suspended, 0);
         assert.deepEqual(state.secrets.map(s => [s.id === 'native', s.active, s.value]), [[true, false, 'native-test'], [false, true, '']]);
         await page.evaluate(() => { testState.failWrite = true; });
-        await activate(page.locator('#aqs_api_embed').getByRole('button', { name: /Alpha/ }));
+        await activate(page.locator('#aqs_api_embed').getByRole('button', { name: '使用默认模型：Alpha', exact: true }));
         await wait(page, () => testState.lastToast?.level === 'error');
         assert.equal(await page.evaluate(() => testState.connects.length), 3);
     },
@@ -1144,7 +1144,7 @@ const scenarios = {
             profile.nativeKeyId = 'saved';
             profile.needsKey = false;
         });
-        await page.locator('#aqs_api_embed').getByRole('button', { name: /Alpha/ }).first().click();
+        await page.locator('#aqs_api_embed').getByRole('button', { name: 'Alpha model-a', exact: true }).click();
         await page.locator('#aqs_profile_list .aqs-card').filter({ hasText: 'Alpha' }).getByRole('button', { name: '编辑' }).click();
         await wait(page, () => document.querySelector('#aqs_key_toggle')?.disabled === true);
         assert.match(await page.locator('#aqs_form_hint').innerText(), /明文不可读/);
