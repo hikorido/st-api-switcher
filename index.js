@@ -271,6 +271,17 @@
         }
 
         const profileModels = (p) => splitModelValues(p && p.model, p && p.models);
+        const FORMAT_SHORT = Object.freeze({
+            openai_responses: 'Responses', claude_messages: 'Claude',
+            gemini_generate_content: 'Gemini', gemini_interactions: 'Gemini·Interactions',
+        });
+        // 仅非默认来源/格式才显示短标签（OpenAI Chat Completions 不标）
+        const profileFormatLabel = (p) => {
+            if (normalizeSource(p?.source) === 'vertexai') {
+                return normalizeVertexAuthMode(p?.authMode) === 'express' ? 'Vertex·Key' : 'Vertex·JSON';
+            }
+            return FORMAT_SHORT[p?.apiFormat] || '';
+        };
         const profileSourceBadge = (p) => {
             if (normalizeSource(p?.source) === 'vertexai') {
                 return normalizeVertexAuthMode(p?.authMode) === 'express' ? '[Vertex · Key]' : '[Vertex · JSON]';
@@ -910,6 +921,7 @@
             overlay.style.setProperty('--aqs-vh', vh + 'px');
             overlay.style.setProperty('--aqs-vx', x + 'px');
             overlay.style.setProperty('--aqs-vy', y + 'px');
+            overlay.classList.toggle('aqs-short', vh < 320);
         }
 
         let closeModelPicker;
@@ -930,14 +942,22 @@
                     </div>
                     <input class="text_pole aqs-modal-filter" type="search" aria-label="搜索模型" placeholder="搜索模型…">
                     <div class="aqs-modal-actions" role="group" aria-label="模型筛选">
-                      <button type="button" class="aqs-btn aqs-modal-all">全部</button>
-                      <button type="button" class="aqs-btn aqs-modal-selected">已选</button>
-                      <button type="button" class="aqs-btn aqs-modal-select-all">全选</button>
-                      <button type="button" class="aqs-btn aqs-modal-clear">清空</button>
-                      <button type="button" class="aqs-btn aqs-btn-primary aqs-modal-confirm" disabled>确认</button>
+                      <div class="aqs-modal-tabs">
+                        <button type="button" class="aqs-btn aqs-modal-all">全部</button>
+                        <button type="button" class="aqs-btn aqs-modal-selected">已选</button>
+                      </div>
+                      <div class="aqs-modal-bulk">
+                        <button type="button" class="aqs-btn aqs-modal-select-all">全选</button>
+                        <button type="button" class="aqs-btn aqs-modal-clear">清空</button>
+                      </div>
                     </div>
                     <div class="aqs-modal-list">
                       <div class="aqs-modal-loading"><i class="fa-solid fa-circle-notch fa-spin"></i>&nbsp; 正在获取模型…</div>
+                    </div>
+                    <div class="aqs-modal-foot">
+                      <span class="aqs-modal-count"></span>
+                      <button type="button" class="aqs-btn aqs-modal-cancel">取消</button>
+                      <button type="button" class="aqs-btn aqs-btn-primary aqs-modal-confirm" disabled>确认更新</button>
                     </div>
                   </div>
                 </div>`);
@@ -1021,6 +1041,7 @@
             const selectAll = overlay.find('.aqs-modal-select-all');
             const clear = overlay.find('.aqs-modal-clear');
             const confirm = overlay.find('.aqs-modal-confirm');
+            const count = overlay.find('.aqs-modal-count');
             const empty = $('<div class="aqs-empty">没有匹配的模型</div>');
             const visibleModels = () => {
                 const query = filter.val().trim().toLowerCase();
@@ -1032,16 +1053,18 @@
                 const visible = new Set(visibleModels());
                 for (const [model, { row, input, makeDefault }] of rows) {
                     const isDefault = model === preferred;
-                    row.prop('hidden', !visible.has(model));
+                    row.prop('hidden', !visible.has(model)).toggleClass('aqs-picked', selected.has(model));
                     input.prop('checked', selected.has(model));
-                    makeDefault.text(isDefault ? '默认' : '设默认').attr('aria-pressed', String(isDefault));
+                    makeDefault.prop('hidden', !selected.has(model))
+                        .text(isDefault ? '默认' : '设默认').attr('aria-pressed', String(isDefault));
                 }
                 empty.prop('hidden', visible.size > 0);
-                all.attr('aria-pressed', String(!selectedOnly));
+                all.attr('aria-pressed', String(!selectedOnly)).text('全部 (' + rows.size + ')');
                 selectedTab.attr('aria-pressed', String(selectedOnly)).text('已选 (' + selected.size + ')');
                 selectAll.prop('disabled', ![...visible].some(model => !selected.has(model)));
                 clear.prop('disabled', ![...visible].some(model => selected.has(model)));
-                confirm.prop('disabled', !rows.size || !selected.size);
+                confirm.prop('disabled', !rows.size || !selected.size).text('确认更新 (' + selected.size + ')');
+                count.text('已选 ' + selected.size + ' 个');
             }
 
             function showModels(models) {
@@ -1083,6 +1106,7 @@
             selectedTab.on('click', () => { selectedOnly = true; renderSelection(); });
             selectAll.on('click', () => { visibleModels().forEach(model => selected.add(model)); renderSelection(); });
             clear.on('click', () => { visibleModels().forEach(model => selected.delete(model)); renderSelection(); });
+            overlay.find('.aqs-modal-cancel').on('click', close);
             confirm.on('click', () => {
                 if (!selected.size || !rows.size) return;
                 if (!isCurrent()) {
@@ -1198,7 +1222,7 @@
         function checkLabel(p) {
             if (profileChecks.has(p.id)) return '检查中…';
             if (!p.lastCheck) return '';
-            return p.lastCheck.ok ? '· ' + p.lastCheck.count + '模型✓' : '· 检查失败';
+            return p.lastCheck.ok ? p.lastCheck.count + '模型✓' : '检查失败';
         }
 
         /* ---------------- 设置面板：配置卡片 ---------------- */
@@ -1262,27 +1286,21 @@
                 if (restore && trigger.isConnected) trigger.focus({ preventScroll: true });
             }
 
-            function action(label, run, extraClass = '') {
-                return $('<button type="button" class="aqs-popover-item"></button>').addClass(extraClass).text(label)
+            function action(label, run, extraClass = '', icon = '') {
+                const button = $('<button type="button" class="aqs-popover-item"></button>').addClass(extraClass)
                     .on('click', (event) => { event.stopPropagation(); run(); }).appendTo(menu);
+                if (icon) $('<i class="fa-solid" aria-hidden="true"></i>').addClass(icon).appendTo(button);
+                $('<span></span>').text(label).appendTo(button);
+                return button;
             }
             function showActions() {
                 menu.empty();
-                action('拉取勾选模型', () => { close(true); openProfileModelPicker(profile); });
+                action('拉取勾选模型', () => { close(true); openProfileModelPicker(profile); }, '', 'fa-microchip');
                 if (normalizeSource(profile.source) !== 'vertexai') {
-                    const check = action('检查模型列表', () => { close(true); void checkProfile(profile); });
+                    const check = action('检查模型列表', () => { close(true); void checkProfile(profile); }, '', 'fa-wave-square');
                     refreshCardMenuStatus = () => check.prop('disabled', profileChecks.has(profile.id));
                     refreshCardMenuStatus();
                 }
-                const models = profileModels(profile);
-                if (models.length > 1) action('切换模型', () => {
-                    menu.empty();
-                    refreshCardMenuStatus = undefined;
-                    action('返回站点操作', showActions);
-                    for (const model of models) action(model, () => { close(true); void applyProfile(profile, model); }, 'aqs-model-choice');
-                    position();
-                    menu.children().first().trigger('focus');
-                });
                 action('删除站点', () => {
                     if (editingId === profile.id && formComposing) return;
                     close(true);
@@ -1294,7 +1312,7 @@
                     delete settings.modelCollapsed[profile.id];
                     save();
                     renderAll();
-                }, 'aqs-popover-danger');
+                }, 'aqs-popover-danger', 'fa-trash-can');
                 position();
             }
             closeCardMenu = close;
@@ -1317,10 +1335,10 @@
             const head = $('<div class="aqs-card-head"></div>').appendTo(card);
             $('<span class="aqs-card-live" aria-hidden="true"></span>').appendTo(head);
             $('<span class="aqs-card-name"></span>').text(p.name).appendTo(head);
-            if (source !== 'custom' || p.apiFormat !== DEFAULT_CUSTOM_FORMAT) {
-                $('<span class="aqs-badge aqs-source-badge"></span>').text(profileSourceBadge(p)).appendTo(head);
+            const formatLabel = profileFormatLabel(p);
+            if (formatLabel) {
+                $('<span class="aqs-badge aqs-source-badge"></span>').text(formatLabel).appendTo(head);
             }
-            const buttons = $('<div class="aqs-card-btns"></div>').appendTo(head);
             $('<button type="button" class="aqs-btn aqs-favorite"></button>')
                 .attr({ 'aria-label': (p.favorite ? '取消收藏 ' : '收藏 ') + p.name, 'aria-pressed': String(Boolean(p.favorite)) })
                 .text(p.favorite ? '★' : '☆').on('click', function () {
@@ -1329,10 +1347,11 @@
                         .attr({ 'aria-label': (p.favorite ? '取消收藏 ' : '收藏 ') + p.name, 'aria-pressed': String(p.favorite) });
                     save();
                     renderAll();
-                }).appendTo(buttons);
+                }).appendTo(head);
+            const buttons = $('<div class="aqs-card-btns"></div>').appendTo(head);
             $('<button type="button" class="aqs-btn aqs-btn-primary" title="切换到默认模型">使用</button>')
                 .on('click', () => applyProfile(p)).appendTo(buttons);
-            $('<button type="button" class="aqs-btn" title="编辑" aria-label="编辑"><i class="fa-solid fa-pen" aria-hidden="true"></i></button>')
+            $('<button type="button" class="aqs-btn aqs-edit-btn" title="编辑" aria-label="编辑"><i class="fa-solid fa-pen" aria-hidden="true"></i></button>')
                 .on('click', () => {
                     if (formComposing || !confirmDiscardDraft()) return;
                     if (editingId === p.id) { resetForm(); renderList(); }
@@ -1344,7 +1363,7 @@
             const meta = $('<div class="aqs-card-meta"></div>').appendTo(card);
             const subtitle = source === 'vertexai'
                 ? ('Vertex AI · ' + (authMode === 'express' ? 'Express' : 'Service Account') + (p.region ? ' · ' + p.region : ''))
-                : p.url;
+                : p.url.replace(/^https?:\/\//, '');
             $('<span class="aqs-card-url"></span>').text(subtitle).appendTo(meta);
             if (models.length) $('<span class="aqs-chip aqs-chip-model"></span>').text(modelSummary(models)).attr('title', models.join('\n')).appendTo(meta);
             const keyStatus = source === 'vertexai' && authMode === 'full' ? '复用酒馆 JSON 凭证'
@@ -1414,7 +1433,10 @@
 
         function updateCardCheck(p) {
             const status = drawerCards.get(p.id)?.card.find('.aqs-chip-check');
-            status?.text(checkLabel(p)).prop('hidden', !p.lastCheck && !profileChecks.has(p.id));
+            const checking = profileChecks.has(p.id);
+            status?.text(checkLabel(p)).prop('hidden', !p.lastCheck && !checking)
+                .toggleClass('aqs-ok', !checking && p.lastCheck?.ok === true)
+                .toggleClass('aqs-err', !checking && p.lastCheck?.ok === false);
             if (openCardMenuId === p.id) refreshCardMenuStatus?.();
         }
 
@@ -1577,6 +1599,12 @@
             cleanFormRevision = formRevision;
             renderList();
             $('.aqs-settings-scroll').scrollTop(0);
+            syncAddBtn();
+        }
+
+        function syncAddBtn() {
+            const open = formOpen && !editingId;
+            $('#aqs_add_btn').toggleClass('aqs-btn-primary', !open).text(open ? '× 收起' : '+ 新增');
         }
 
         function startEdit(p) {
@@ -1609,6 +1637,7 @@
             $('#aqs_cancel_edit').show();
             cleanFormRevision = formRevision;
             renderList();
+            syncAddBtn();
         }
 
         function resetForm() {
@@ -1629,6 +1658,7 @@
             $('#aqs_form_title').text('新增站点');
             $('#aqs_save').html('<i class="fa-solid fa-plus"></i> 保存站点');
             $('#aqs_cancel_edit').hide();
+            syncAddBtn();
         }
 
         function formUrl() {
@@ -1905,15 +1935,16 @@
                     .toggleClass('aqs-active', p.id === activeId)
                     .toggleClass('aqs-has-models', multi);
                 const main = $('<span class="aqs-qp-main"></span>').appendTo(item);
+                $('<span class="aqs-qp-dot" aria-hidden="true"></span>').appendTo(main);
                 const nameRow = $('<span class="aqs-qp-name-row"></span>').appendTo(main);
                 $('<span class="aqs-qp-name"></span>').text(p.name).appendTo(nameRow);
-                if (normalizeSource(p.source) !== 'custom' || p.apiFormat !== DEFAULT_CUSTOM_FORMAT) {
-                    $('<span class="aqs-source-badge aqs-qp-source-badge"></span>').text(profileSourceBadge(p)).appendTo(nameRow);
+                if (profileFormatLabel(p)) {
+                    $('<span class="aqs-source-badge aqs-qp-source-badge"></span>').text(profileFormatLabel(p)).appendTo(nameRow);
                 }
                 if (p.favorite) $('<span class="aqs-qp-favorite" aria-hidden="true">★</span>').appendTo(item);
                 if (models.length) {
                     $('<span class="aqs-qp-model"></span>')
-                        .text(multi ? (models.length + ' 个模型 · ' + modelSummary(models)) : models[0])
+                        .text(models[0])
                         .attr('title', models.join('\n'))
                         .appendTo(main);
                 }
@@ -2154,7 +2185,7 @@
             let filters = panel.children('.aqs-qp-filters');
             if (!filters.length) {
                 filters = $('<div class="aqs-qp-filters" role="group" aria-label="站点范围"></div>').insertAfter(panel.children('.aqs-quick-head'));
-                for (const [value, label] of [['all', '全部'], ['recent', '最近使用'], ['favorites', '收藏']]) {
+                for (const [value, label] of [['all', '全部'], ['recent', '最近'], ['favorites', '★ 收藏']]) {
                     $('<button type="button" class="aqs-btn aqs-qp-filter"></button>')
                         .attr('data-filter', value).text(label)
                         .on('click', () => {
@@ -2177,6 +2208,7 @@
                 const active = this.dataset.filter === settings.quickFilter;
                 $(this).toggleClass('aqs-filter-active', active).attr('aria-pressed', String(active));
             });
+            filters.find('.aqs-qp-filter[data-filter="all"]').text('全部 (' + settings.profiles.length + ')');
             const previous = previousProfile();
             syncColumnToggle();
             panel.find('.aqs-previous').prop('disabled', !previous)
@@ -2195,7 +2227,7 @@
             const locate = $('<button type="button" class="aqs-btn aqs-qp-locate" aria-label="定位当前站点" title="定位当前站点"><i class="fa-solid fa-location-crosshairs" aria-hidden="true"></i></button>');
             if (surface === 'embed') locate.attr('id', 'aqs_api_embed_locate');
             locate.on('click', () => locateCurrent(surface)).appendTo(bar);
-            $('<button type="button" class="aqs-btn aqs-previous" aria-label="返回上次站点" title="返回上次站点"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i></button>')
+            $('<button type="button" class="aqs-btn aqs-previous" aria-label="返回上次站点" title="返回上次站点"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i><span class="aqs-previous-label">上次</span></button>')
                 .on('click', () => { const previous = previousProfile(); if (previous) void applyProfile(previous); }).appendTo(bar);
             return bar;
         }
@@ -2764,7 +2796,7 @@
                     <span class="aqs-sys-ver">v${VERSION}</span>
                     <span class="aqs-sys-spacer"></span>
                     <button id="aqs_theme_toggle" class="aqs-btn" type="button"><i class="fa-solid" aria-hidden="true"></i></button>
-                    <div id="aqs_update_btn" class="menu_button menu_button_icon aqs-btn" title="检查 / 安装更新">
+                    <div id="aqs_update_btn" class="aqs-btn" role="button" tabindex="0" title="检查 / 安装更新">
                       <i class="fa-solid fa-satellite-dish"></i> 检查更新
                     </div>
                   </div>
@@ -2909,7 +2941,13 @@
                 $('#aqs_form_hint').text('已填入当前地址、接口格式和模型，API Key 不会从酒馆密钥库复制。');
             });
             syncFormVisibility();
-            $('#aqs_add_btn').on('click.aqs', openCreateForm);
+            $('#aqs_add_btn').on('click.aqs', () => {
+                if (formOpen && !editingId) {
+                    if (formComposing || !confirmDiscardDraft()) return;
+                    resetForm();
+                    renderList();
+                } else openCreateForm();
+            });
             $('#aqs_form_shell').on('compositionstart.aqs', () => { formComposing = true; })
                 .on('compositionend.aqs', () => { formComposing = false; });
             $('#aqs_cancel_edit').off('click.aqs').on('click.aqs', () => {

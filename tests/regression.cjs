@@ -326,7 +326,7 @@ const scenarios = {
         assert.equal(await page.locator('#aqs_model').inputValue(), '');
         await page.locator('.aqs-modal-filter').fill('model-19');
         await activate(page.getByRole('checkbox', { name: 'fixture-model-19' }));
-        await activate(page.getByRole('button', { name: '确认', exact: true }));
+        await activate(page.getByRole('button', { name: /^确认更新/ }));
         assert.equal(await page.locator('#aqs_model').inputValue(), 'fixture-model-19');
         assert.equal(await page.locator('#aqs_model_modal').count(), 0);
         assert.equal(await page.evaluate(() => document.body.style.overflow), '');
@@ -379,14 +379,16 @@ const scenarios = {
         const search = page.getByRole('searchbox', { name: '搜索模型' });
         await search.fill('fixture-model-19');
         await search.press('Enter');
+        assert.equal(await page.getByRole('button', { name: '设为默认：fixture-model-19' }).isHidden(), true);
+        await activate(page.getByRole('checkbox', { name: 'fixture-model-19', exact: true }));
         await activate(page.getByRole('button', { name: '设为默认：fixture-model-19' }));
-        await activate(page.getByRole('button', { name: '确认', exact: true }));
+        await activate(page.getByRole('button', { name: /^确认更新/ }));
         assert.equal(await draft.inputValue(), 'fixture-model-19\nmanual-alias\nfixture-model-01');
 
         await activate(page.locator('#aqs_fetch_models'));
         await page.getByText('手动保留', { exact: true }).waitFor(timeout);
         await page.evaluate(() => $('#aqs_model').val('updated-draft').trigger('input'));
-        await activate(page.getByRole('button', { name: '确认', exact: true }));
+        await activate(page.getByRole('button', { name: /^确认更新/ }));
         assert.equal(await draft.inputValue(), 'updated-draft');
         assert.equal(await page.locator('#aqs_model_modal').count(), 0);
     },
@@ -1070,10 +1072,9 @@ const scenarios = {
         await activate(trigger);
         const box = await bounds(page, '.aqs-card-popover', size.width, size.height);
         assert.ok(box.height > 95);
-        await activate(menu.getByRole('button', { name: '切换模型', exact: true }));
-        await activate(menu.getByRole('button', { name: 'secondary-model', exact: true }));
-        await wait(page, () => testState.connects.at(-1)?.model === 'secondary-model');
-        assert.equal(await page.evaluate(() => testState.profiles.find(p => p.id === 'alpha').model), 'model-a');
+        assert.equal(await menu.getByRole('button', { name: '切换模型' }).count(), 0);
+        await page.keyboard.press('Escape');
+        assert.equal(await menu.count(), 0);
 
         const toggle = page.locator('#aqs_theme_toggle');
         for (const theme of ['light', 'dark']) {
@@ -1189,22 +1190,23 @@ const scenarios = {
         await page.locator('#aqs_key').fill('AQ.Ab8TestExpressKey');
         await page.locator('#aqs_vertexai_region').fill('us-central1');
         await activate(page.locator('#aqs_fetch_models'));
+        await activate(page.getByRole('checkbox', { name: 'gemini-2.5-flash', exact: true }));
         await activate(page.getByRole('button', { name: '设为默认：gemini-2.5-flash', exact: true }));
-        await activate(page.getByRole('button', { name: '确认', exact: true }));
+        await activate(page.getByRole('button', { name: /^确认更新/ }));
         assert.equal(await page.locator('#aqs_model').inputValue(), 'gemini-2.5-flash');
         await activate(page.locator('#aqs_save'));
         await wait(page, () => testState.profiles.some(p => p.name === 'Vertex Express Flash' && p.authMode === 'express'));
 
         // Verify badges are rendered
-        assert.ok(await page.locator('#aqs_profile_list .aqs-card', { hasText: 'Vertex SA Pro' }).locator('.aqs-source-badge').innerText() === '[Vertex · JSON]');
-        assert.ok(await page.locator('#aqs_profile_list .aqs-card', { hasText: 'Vertex Express Flash' }).locator('.aqs-source-badge').innerText() === '[Vertex · Key]');
+        assert.ok(await page.locator('#aqs_profile_list .aqs-card', { hasText: 'Vertex SA Pro' }).locator('.aqs-source-badge').innerText() === 'Vertex·JSON');
+        assert.ok(await page.locator('#aqs_profile_list .aqs-card', { hasText: 'Vertex Express Flash' }).locator('.aqs-source-badge').innerText() === 'Vertex·Key');
 
         // 3) Switch to Vertex SA Pro -> custom model option created, SA JSON untouched, no Express key written
         const saCard = page.locator('#aqs_profile_list .aqs-card', { hasText: 'Vertex SA Pro' });
         await openCardAction(page, saCard, '拉取勾选模型');
         assert.equal(await page.getByRole('checkbox', { name: 'gemini-2.5-pro', exact: true }).isChecked(), true);
         await activate(page.getByRole('checkbox', { name: 'gemini-2.5-flash', exact: true }));
-        await activate(page.getByRole('button', { name: '确认', exact: true }));
+        await activate(page.getByRole('button', { name: /^确认更新/ }));
         assert.deepEqual(await page.evaluate(() => testState.profiles.find(p => p.name === 'Vertex SA Pro').models),
             ['gemini-2.5-pro', 'gemini-2.5-flash']);
         await activate(saCard.getByRole('button', { name: '使用' }));
