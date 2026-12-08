@@ -2264,7 +2264,9 @@
             buildProfileItems(body, 'embed');
             const total = settings.profiles.length;
             const shown = profileFilterList().filter(matchSearch).length;
-            $('#aqs_api_embed_locate').prop('disabled', !currentProfile());
+            const cur = currentProfile();
+            $('#aqs_api_embed_title .aqs-embed-title-cur').text(cur ? ' · ' + cur.name : '');
+            $('#aqs_api_embed_locate').prop('disabled', !cur);
             $('#aqs_api_embed_count').text(searchQuery || settings.quickFilter !== 'all' ? shown + '/' + total + ' 站' : total ? total + ' 站' : '空');
         }
 
@@ -2302,7 +2304,83 @@
             }
         }
 
+        let settingsResizeObserver = null;
+        let observedSettingsHost = null;
+        let observedSettingsContent = null;
+        let lastSettingsFillKey = '';
+
+        function findSettingsHost(root) {
+            for (let el = root.parentElement; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+                if (el.clientHeight >= 200 && /^(auto|scroll)$/.test(getComputedStyle(el).overflowY)) {
+                    return el;
+                }
+            }
+            return null;
+        }
+
+        function syncSettingsFill() {
+            const root = settingsPanel?.[0];
+            if (!root || !root.isConnected) return;
+            const content = root.querySelector(':scope > .inline-drawer > .inline-drawer-content');
+            const host = findSettingsHost(root);
+            if (window.ResizeObserver && content) {
+                if (!settingsResizeObserver) {
+                    let raf = 0;
+                    settingsResizeObserver = new ResizeObserver(() => {
+                        if (raf) return;
+                        raf = requestAnimationFrame(() => {
+                            raf = 0;
+                            const liveRoot = settingsPanel?.[0];
+                            const liveContent = liveRoot?.querySelector(':scope > .inline-drawer > .inline-drawer-content');
+                            if (!liveRoot || !liveRoot.isConnected || !liveContent) return;
+                            const liveHost = findSettingsHost(liveRoot);
+                            const key = `${liveHost?.clientHeight || 0}|${liveHost?.clientWidth || 0}|${liveContent.offsetWidth > 0 ? 1 : 0}|${liveRoot.offsetWidth}|${liveRoot.parentElement?.children.length || 0}`;
+                            if (key === lastSettingsFillKey) return;
+                            syncSettingsFill();
+                        });
+                    });
+                }
+                if (content !== observedSettingsContent) {
+                    if (observedSettingsContent) settingsResizeObserver.unobserve(observedSettingsContent);
+                    observedSettingsContent = content;
+                    settingsResizeObserver.observe(content);
+                }
+                if (host !== observedSettingsHost) {
+                    if (observedSettingsHost) settingsResizeObserver.unobserve(observedSettingsHost);
+                    observedSettingsHost = host;
+                    if (host) settingsResizeObserver.observe(host);
+                }
+            }
+            lastSettingsFillKey = `${host?.clientHeight || 0}|${host?.clientWidth || 0}|${content && content.offsetWidth > 0 ? 1 : 0}|${root.offsetWidth}|${root.parentElement?.children.length || 0}`;
+            if (!content || getComputedStyle(content).display === 'none' || !host) {
+                root.style.removeProperty('--aqs-settings-min-h');
+                return;
+            }
+            const hasOtherVisible = [...host.querySelectorAll('.inline-drawer, .extension_container')].some(el => {
+                if (el === root || root.contains(el) || el.contains(root)) return false;
+                const rect = el.getBoundingClientRect();
+                return rect.width > 0 && rect.height > 0;
+            });
+            if (hasOtherVisible) {
+                root.style.removeProperty('--aqs-settings-min-h');
+                return;
+            }
+            root.style.removeProperty('--aqs-settings-min-h');
+            const naturalHeight = root.offsetHeight;
+            const hostRect = host.getBoundingClientRect();
+            const rootRect = root.getBoundingClientRect();
+            const hostStyle = getComputedStyle(host);
+            const rootStyle = getComputedStyle(root);
+            const topOffset = (rootRect.top - hostRect.top) + host.scrollTop;
+            const bottomSpace = (parseFloat(hostStyle.paddingBottom) || 0) + (parseFloat(rootStyle.marginBottom) || 0);
+            const fill = Math.floor(host.clientHeight - topOffset - bottomSpace);
+            if (fill > naturalHeight + 1) {
+                root.style.setProperty('--aqs-settings-min-h', fill + 'px');
+            }
+        }
+
         function sizeDrawerSurfaces() {
+            syncSettingsFill();
             const { vh } = viewportSize();
             const surface = document.querySelector('#aqs_api_embed');
             if (!surface) return;
@@ -2330,6 +2408,7 @@
             if (title.length) title.after(box);
             else host.prepend(box);
             const bar = addQuickSearch(box.children('.aqs-quick-head'), 'embed');
+            $('<span id="aqs_api_embed_title" class="aqs-embed-title"><i class="fa-solid fa-shuffle aqs-grad-icon" aria-hidden="true"></i><span class="aqs-embed-title-main">API 快切</span><span class="aqs-embed-title-cur"></span></span>').prependTo(bar);
             $('<span id="aqs_api_embed_count" class="aqs-chip aqs-chip-dim">空</span>').appendTo(bar);
             $('<button type="button" id="aqs_api_embed_toggle" class="aqs-btn" aria-label="展开或收起快切" aria-expanded="true"><i class="fa-solid fa-chevron-up" aria-hidden="true"></i></button>').appendTo(bar);
             box.find('#aqs_api_embed_toggle').on('click', () => setEmbedCollapsed(!box.hasClass('aqs-collapsed')));
@@ -2790,7 +2869,7 @@
 
         /* ---------------- 设置面板 HTML ---------------- */
         const html = `
-            <div class="aqs-settings">
+            <div id="aqs_settings" class="extension_container aqs-settings">
               <div class="inline-drawer">
                 <div class="inline-drawer-toggle inline-drawer-header">
                   <b><i class="fa-solid fa-shuffle aqs-grad-icon"></i>&nbsp;API 快切</b>
@@ -2899,6 +2978,10 @@
         let settingsPanel;
 
         function bindSettingsUi() {
+            settingsPanel.find('> .inline-drawer > .inline-drawer-toggle').on('click.aqs', () => {
+                setTimeout(syncSettingsFill, 50);
+                setTimeout(syncSettingsFill, 320);
+            });
             $('#aqs_theme_toggle').on('click.aqs', () => {
                 settings.theme = settings.theme === 'dark' ? 'light' : 'dark';
                 applyTheme();

@@ -158,6 +158,38 @@
 }
 .aqs-api-embed-head, #aqs_model_modal .aqs-modal-head { justify-content: space-between; }
 #aqs_api_embed.aqs-collapsed :is(.aqs-search-input, .aqs-search-clear, .aqs-qp-filters, .aqs-api-embed-body) { display: none !important; }
+.aqs-embed-title { display: none; }
+#aqs_api_embed.aqs-collapsed .aqs-api-embed-head { padding-bottom: 0; }
+#aqs_api_embed.aqs-collapsed .aqs-search-bar { justify-content: flex-end; }
+#aqs_api_embed.aqs-collapsed .aqs-embed-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    font-weight: 650;
+    color: var(--aqs-text);
+}
+.aqs-embed-title > .aqs-grad-icon { flex: none; color: var(--aqs-primary); }
+.aqs-embed-title-main { flex: none; }
+.aqs-embed-title-cur {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-weight: 400;
+    color: var(--aqs-muted);
+}
+#aqs_api_embed_toggle {
+    width: 28px;
+    min-width: 28px;
+    height: 28px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
 #aqs_model_modal .aqs-modal-box {
     background: var(--aqs-bg);
     border: 0;
@@ -339,7 +371,6 @@
     background: var(--aqs-selected);
     border-color: var(--aqs-accent);
 }
-.aqs-previous { margin-inline-start: auto; }
 .aqs-chip-check { border-color: transparent; }
 .aqs-settings select.text_pole option { color: var(--aqs-text); background: var(--aqs-bg); }
 @media (pointer: coarse) {
@@ -477,6 +508,7 @@
 @media (pointer: coarse) {
     .aqs-quick-head .aqs-btn, .aqs-quick-use, .aqs-cols-toggle, .aqs-settings .aqs-card-btns button,
     .aqs-settings-toolbar button, .aqs-popover-item { min-width: 32px; min-height: 32px; }
+    #aqs_api_embed_toggle { width: 32px; min-width: 32px; height: 32px; }
     .aqs-quick-head .aqs-search-bar > button { padding-inline: 3px; }
     .aqs-quick-head .aqs-chip { font-size: .7em; }
 }
@@ -615,17 +647,30 @@
     #aqs_model_modal.aqs-short .aqs-modal-choice { min-height: 32px; }
 }
 
-/* Drawer shell follows the extension theme (header/background were host-colored). */
+/* Drawer shell follows the extension theme and stretches cleanly in solo detail panes. */
+.aqs-settings {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    min-height: var(--aqs-settings-min-h, auto);
+}
 .aqs-settings > .inline-drawer {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
     background: var(--aqs-bg);
     border-radius: 12px;
     font-family: var(--aqs-font);
 }
 .aqs-settings > .inline-drawer > .inline-drawer-header {
+    flex: none;
     background: var(--aqs-bg);
     color: var(--aqs-text);
     border-radius: 12px;
     font-family: var(--aqs-font);
+}
+.aqs-settings > .inline-drawer > .inline-drawer-content {
+    flex: 1 1 auto;
 }
 .aqs-settings > .inline-drawer > .inline-drawer-header .inline-drawer-icon { color: var(--aqs-primary); }
 .aqs-settings > .inline-drawer > .inline-drawer-header .aqs-grad-icon { color: var(--aqs-primary); -webkit-text-fill-color: currentColor; background: none; }

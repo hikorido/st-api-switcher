@@ -1250,6 +1250,103 @@ const scenarios = {
             saJson: '{"type":"service_account","project_id":"fixture-sa"}',
         });
     },
+    async embedToggleAndSettingsFill(page, size) {
+        // 1) #aqs_api_embed_toggle keeps the same right-aligned coordinates when collapsed & expanded
+        const embed = page.locator('#aqs_api_embed');
+        const toggle = page.locator('#aqs_api_embed_toggle');
+        const embedTitle = page.locator('#aqs_api_embed_title');
+        await toggle.waitFor(timeout);
+        assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+        assert.equal(await embedTitle.isVisible(), false);
+        const expandedBox = await toggle.boundingBox();
+        assert.ok(expandedBox);
+
+        await activate(toggle);
+        assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+        assert.equal(await page.locator('#aqs_embed_search input').isVisible(), false);
+        assert.equal(await embedTitle.isVisible(), true);
+        const collapsedBox = await toggle.boundingBox();
+        assert.ok(collapsedBox);
+        assert.ok(Math.abs(collapsedBox.x - expandedBox.x) <= 1, `toggle x shifted: ${expandedBox.x} -> ${collapsedBox.x}`);
+        assert.ok(Math.abs(collapsedBox.y - expandedBox.y) <= 1, `toggle y shifted: ${expandedBox.y} -> ${collapsedBox.y}`);
+        assert.ok(Math.abs(collapsedBox.width - expandedBox.width) <= 1);
+        assert.ok(Math.abs(collapsedBox.height - expandedBox.height) <= 1);
+
+        // Narrow 240px collapsed bar stays single-row with zero horizontal overflow
+        await embed.evaluate(el => { el.style.width = '240px'; });
+        assert.equal(await embed.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+        await embed.evaluate(el => { el.style.width = ''; });
+
+        await activate(toggle);
+        assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+        assert.equal(await embedTitle.isVisible(), false);
+        const reexpandedBox = await toggle.boundingBox();
+        assert.ok(Math.abs(reexpandedBox.x - expandedBox.x) <= 1);
+        assert.ok(Math.abs(reexpandedBox.y - expandedBox.y) <= 1);
+
+        // 2) #aqs_settings has extension_container and fills solo detail scroll pane without capping tall content
+        const settingsRoot = page.locator('#aqs_settings.extension_container.aqs-settings');
+        assert.equal(await settingsRoot.count(), 1);
+        await page.evaluate(() => {
+            const container = document.getElementById('extensions_settings2');
+            const host = document.createElement('div');
+            host.id = 'test_detail_host';
+            host.style.cssText = 'height: 760px; overflow-y: auto; padding: 12px; box-sizing: border-box;';
+            container.replaceWith(host);
+            host.append(container);
+            window.dispatchEvent(new Event('resize'));
+        });
+        await wait(page, () => {
+            const el = document.getElementById('aqs_settings');
+            return el && el.getBoundingClientRect().height >= 720;
+        });
+        assert.equal(await page.evaluate(() => {
+            const host = document.getElementById('test_detail_host');
+            return host.scrollHeight <= host.clientHeight + 1;
+        }), true);
+
+        // Collapsed drawer must NOT keep stretched height
+        await page.evaluate(() => {
+            const content = document.querySelector('#aqs_settings > .inline-drawer > .inline-drawer-content');
+            content.style.display = 'none';
+            window.dispatchEvent(new Event('resize'));
+        });
+        await wait(page, () => {
+            const el = document.getElementById('aqs_settings');
+            return el && el.getBoundingClientRect().height < 80;
+        });
+
+        // Stacked drawer with another visible extension must NOT stretch
+        await page.evaluate(() => {
+            const content = document.querySelector('#aqs_settings > .inline-drawer > .inline-drawer-content');
+            content.style.display = 'block';
+            const sibling = document.createElement('div');
+            sibling.id = 'test_sibling_ext';
+            sibling.className = 'extension_container';
+            sibling.innerHTML = '<div class="inline-drawer" style="height:40px">Other</div>';
+            document.getElementById('extensions_settings2').append(sibling);
+            window.dispatchEvent(new Event('resize'));
+        });
+        await wait(page, () => {
+            const el = document.getElementById('aqs_settings');
+            return el && el.getBoundingClientRect().height > 100 && el.getBoundingClientRect().height < 700;
+        });
+
+        // Tall solo content must expand past host height without any height cap
+        await page.evaluate(() => {
+            document.getElementById('test_sibling_ext')?.remove();
+            const probe = document.createElement('div');
+            probe.id = 'test_tall_probe';
+            probe.style.height = '920px';
+            document.getElementById('aqs_profile_list').append(probe);
+            window.dispatchEvent(new Event('resize'));
+        });
+        await wait(page, () => {
+            const el = document.getElementById('aqs_settings');
+            return el && el.getBoundingClientRect().height > 900;
+        });
+        void size;
+    },
 };
 
 async function main() {
