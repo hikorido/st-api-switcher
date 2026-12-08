@@ -219,6 +219,7 @@ async function setup(page, { lateWand = false } = {}) {
                 return json({ data: { data: Array.from({ length: 28 }, (_, id) => ({ id: 'fixture-model-' + String(id).padStart(2, '0') })) } });
             }
             if (url.endsWith('/discover')) return json([{ name: 'third-party/st-api-switcher', type: 'local' }]);
+            if (url.endsWith('/extensions/version') && state.extensionVersionUnavailable) return json({}, 503);
             return json({ isUpToDate: true });
         };
         function assertSpecific(id) { if (!id || id === 'native') throw Error('Attempt to delete native key'); }
@@ -280,6 +281,31 @@ async function openNewSite(page) {
 }
 
 const scenarios = {
+    async updateFallback(page) {
+        const { version } = require('../manifest.json');
+        const [major, minor, patch] = version.split('.').map(Number);
+        const requests = [];
+        await page.route(/^https:\/\/.*\/manifest\.json$/, route => {
+            requests.push(route.request().url());
+            return requests.length < 3
+                ? route.fulfill({ status: 503 })
+                : route.fulfill({
+                    headers: { 'Access-Control-Allow-Origin': '*' },
+                    json: { version: `${major}.${minor}.${patch + 1}` },
+                });
+        });
+        await page.evaluate(() => { testState.extensionVersionUnavailable = true; });
+        assert.equal(await page.locator('.aqs-sys-ver').textContent(), `v${version}`);
+        await activate(page.locator('#aqs_update_btn'));
+        const update = page.locator('#aqs_update_btn.aqs-update-avail');
+        await update.waitFor(timeout);
+        assert.match(await update.textContent(), /新版本/);
+        assert.deepEqual(requests, [
+            'https://raw.githubusercontent.com/hikorido/st-api-switcher/main/manifest.json',
+            'https://cdn.jsdelivr.net/gh/hikorido/st-api-switcher@main/manifest.json',
+            'https://fastly.jsdelivr.net/gh/hikorido/st-api-switcher@main/manifest.json',
+        ]);
+    },
     async search(page) {
         await activate(page.locator('#aqs_wand_btn'));
         const field = page.locator('#aqs_quick_panel input');
@@ -294,6 +320,15 @@ const scenarios = {
         assert.equal(await page.locator('#extensionsMenu').isVisible(), true);
     },
     async viewport(page, size, _alternate, touch) {
+        const longModel = 'provider/' + 'long-unbroken-model-'.repeat(9);
+        await page.evaluate(model => {
+            testState.nativeModels = {
+                'https://models.invalid/v1': [
+                    ...Array.from({ length: 28 }, (_, id) => 'fixture-model-' + String(id).padStart(2, '0')),
+                    model,
+                ],
+            };
+        }, longModel);
         await openNewSite(page);
         await page.locator('#aqs_url').fill('https://models.invalid/v1', timeout);
         await page.locator('#aqs_key').fill('fixture-own');
@@ -309,7 +344,10 @@ const scenarios = {
         await page.emulateMedia({ reducedMotion: 'reduce' });
         assert.equal((await measureRow()).duration, '0s, 0s');
         await page.emulateMedia({ reducedMotion: 'no-preference' });
-        await bounds(page, '.aqs-modal-box', size.width, size.height);
+        const modal = await bounds(page, '.aqs-modal-box', size.width, size.height);
+        const maxWidth = await page.evaluate(() => 32 * parseFloat(getComputedStyle(document.documentElement).fontSize));
+        assert.ok(Math.abs(modal.width - Math.min(size.width - 16, maxWidth)) < 1, `Unexpected modal width ${modal.width}`);
+        assert.ok(Math.abs(modal.x + modal.width / 2 - size.width / 2) < 1);
         assert.equal(await page.locator('.aqs-modal-filter').evaluate(el => el === document.activeElement), !touch);
         await activate(page.locator('.aqs-modal-filter'));
         await page.evaluate(({ width }) => testViewport(width, 235, 30), size);
@@ -333,6 +371,12 @@ const scenarios = {
             setTimeout(() => reject(Error('Touch did not scroll model list')), 1000);
         }));
         assert.equal(await page.locator('#aqs_model').inputValue(), '');
+        await page.locator('.aqs-modal-filter').fill(longModel);
+        const modelName = list.getByText(longModel, { exact: true });
+        assert.equal(await modelName.evaluate(el => {
+            return el.scrollWidth <= el.clientWidth + 1
+                && el.offsetHeight > parseFloat(getComputedStyle(el).lineHeight);
+        }), true);
         await page.locator('.aqs-modal-filter').fill('model-19');
         await activate(page.getByRole('checkbox', { name: 'fixture-model-19' }));
         await activate(page.getByRole('button', { name: /^确认更新/ }));
