@@ -1072,6 +1072,15 @@ const scenarios = {
         await activate(trigger);
         const box = await bounds(page, '.aqs-card-popover', size.width, size.height);
         assert.ok(box.height > 95);
+        assert.ok(await menu.evaluate(el => {
+            const menuWidth = el.getBoundingClientRect().width;
+            const longest = Math.max(...[...el.querySelectorAll('button')].map(button => {
+                const icon = button.querySelector('i').getBoundingClientRect();
+                const label = button.querySelector('span').getBoundingClientRect();
+                return label.right - icon.left;
+            }));
+            return menuWidth - longest < 40;
+        }));
         assert.equal(await menu.getByRole('button', { name: '切换模型' }).count(), 0);
         await page.keyboard.press('Escape');
         assert.equal(await menu.count(), 0);
@@ -1373,6 +1382,20 @@ const scenarios = {
             const el = document.getElementById('aqs_settings');
             return el && el.getBoundingClientRect().height > 900;
         });
+
+        // Wheel input over the editor must reach the outer detail pane when the
+        // settings list grows with its contents instead of scrolling itself.
+        await page.evaluate(() => {
+            document.getElementById('test_tall_probe').remove();
+            const host = document.getElementById('test_detail_host');
+            host.style.height = '300px';
+            host.style.overflowY = 'auto';
+            host.scrollTop = 0;
+        });
+        await page.locator('#aqs_add_btn').click();
+        await page.locator('#aqs_form_title').hover();
+        await page.mouse.wheel(0, 200);
+        await wait(page, () => document.getElementById('test_detail_host').scrollTop > 0);
         void size;
     },
 };

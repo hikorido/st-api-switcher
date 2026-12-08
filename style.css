@@ -425,7 +425,6 @@
     min-block-size: 0;
     min-inline-size: 0;
     overflow-y: auto;
-    overscroll-behavior: contain;
     touch-action: pan-y;
 }
 .aqs-quick-results, #aqs_api_embed_body {
@@ -477,7 +476,8 @@
 .aqs-card-popover {
     position: fixed;
     z-index: 2147483646;
-    width: min(15rem, calc(100vw - 8px));
+    width: max-content;
+    max-width: calc(100vw - 8px);
     display: grid;
     gap: 3px;
     padding: 5px;
@@ -616,6 +616,7 @@
 /* Card menu: icons, red danger feedback */
 .aqs-popover-item { display: flex; align-items: center; gap: 8px; }
 .aqs-popover-item > i { flex: none; width: 1.1em; text-align: center; }
+.aqs-popover-item > span { min-width: 0; }
 .aqs-popover-danger:hover { background: var(--aqs-danger-bg); color: var(--aqs-danger); }
 .aqs-popover-danger:active { background: var(--aqs-danger); color: var(--aqs-danger-press-text); }
 
