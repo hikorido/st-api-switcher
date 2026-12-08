@@ -823,6 +823,13 @@ const scenarios = {
         await activate(page.locator('#aqs_api_embed_locate'));
         assert.equal(await bar.inputValue(), '');
         assert.match(await page.locator('#aqs_api_embed .aqs-active').innerText(), /Alpha/);
+        const group = page.locator('#aqs_api_embed .aqs-qp-group').filter({ hasText: '分组' });
+        await activate(group);
+        assert.equal(await group.getAttribute('aria-expanded'), 'false');
+        assert.equal(await page.locator('#aqs_api_embed .aqs-active').count(), 0);
+        await activate(page.locator('#aqs_api_embed_locate'));
+        assert.equal(await group.getAttribute('aria-expanded'), 'true');
+        assert.match(await page.locator('#aqs_api_embed [aria-current="true"]').innerText(), /Alpha/);
         await activate(page.locator('#aqs_api_embed_toggle'));
         await page.evaluate(() => { const host = document.querySelector('#rm_api_block'); host.replaceWith(host.cloneNode(false)); });
         await page.locator('#aqs_api_embed_toggle').waitFor(timeout);

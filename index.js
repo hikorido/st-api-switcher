@@ -1338,7 +1338,6 @@
             const models = profileModels(p);
             const card = $('<div class="aqs-card"></div>');
             const head = $('<div class="aqs-card-head"></div>').appendTo(card);
-            $('<span class="aqs-card-live" aria-hidden="true"></span>').appendTo(head);
             $('<span class="aqs-card-name"></span>').text(p.name).appendTo(head);
             const formatLabel = profileFormatLabel(p);
             if (formatLabel) {
@@ -1371,9 +1370,10 @@
                 : p.url.replace(/^https?:\/\//, '');
             $('<span class="aqs-card-url"></span>').text(subtitle).appendTo(meta);
             if (models.length) $('<span class="aqs-chip aqs-chip-model"></span>').text(modelSummary(models)).attr('title', models.join('\n')).appendTo(meta);
-            const keyStatus = source === 'vertexai' && authMode === 'full' ? '复用酒馆 JSON 凭证'
-                : p.key ? '已保存密钥' : p.nativeKeyId ? '已绑定 TT 密钥（不可读）' : p.needsKey ? '待补密钥' : '无密钥';
-            $('<span class="aqs-chip aqs-chip-dim"></span>').text(keyStatus).appendTo(meta);
+            if (!(source === 'vertexai' && authMode === 'full') && !p.key) {
+                const keyStatus = p.nativeKeyId ? '已绑定 TT 密钥（不可读）' : p.needsKey ? '待补密钥' : '无密钥';
+                $('<span class="aqs-chip aqs-chip-dim"></span>').text(keyStatus).appendTo(meta);
+            }
             if (source !== 'vertexai') $('<span class="aqs-chip aqs-chip-check" hidden></span>').appendTo(meta);
             $('<div class="aqs-card-edit-slot"></div>').appendTo(card);
             return card;
@@ -1448,9 +1448,9 @@
         function makeGroupBox(name) {
             const box = $('<div class="aqs-group"></div>');
             const head = $('<button type="button" class="aqs-group-head aqs-btn"></button>').appendTo(box);
-            $('<i class="fa-solid fa-chevron-down aqs-group-chevron" aria-hidden="true"></i>').appendTo(head);
+            $('<i class="fa-regular fa-folder" aria-hidden="true"></i>').appendTo(head);
             $('<span class="aqs-group-name"></span>').text(name).appendTo(head);
-            const live = $('<span class="aqs-group-live" title="当前连接在此分组"></span>').appendTo(head);
+            $('<i class="fa-solid fa-chevron-down aqs-group-chevron" aria-hidden="true"></i>').appendTo(head);
             const count = $('<span class="aqs-group-count"></span>').appendTo(head);
             const body = $('<div class="aqs-group-body"></div>').appendTo(box);
             head.on('click', () => {
@@ -1462,13 +1462,14 @@
                 save();
                 box.toggleClass('aqs-collapsed', collapsed);
                 head.attr('aria-expanded', String(!collapsed));
+                head.toggleClass('aqs-group-current', collapsed && Boolean(body.children('.aqs-active').length));
                 body.toggle(!collapsed);
                 const previous = box.data('scrollBeforeCollapse');
                 scroll.scrollTop = !collapsed && previous?.clamped === top ? previous.top : top;
                 if (collapsed) box.data('scrollBeforeCollapse', { top, clamped: scroll.scrollTop });
                 else box.removeData('scrollBeforeCollapse');
             });
-            return { box, head, live, count, body };
+            return { box, head, count, body };
         }
 
         function renderList() {
@@ -1536,7 +1537,7 @@
                 section.box.toggleClass('aqs-collapsed', collapsed);
                 section.head.attr('aria-expanded', String(!collapsed)).attr('aria-disabled', String(Boolean(searchQuery) || stats.editing));
                 section.body.toggle(!collapsed);
-                section.live.prop('hidden', !stats.active);
+                section.head.toggleClass('aqs-group-current', collapsed && stats.active);
                 section.count.text(stats.count);
             }
             let empty = list.children('.aqs-empty');
@@ -1904,6 +1905,9 @@
         }
 
         /* ---------------- 快捷面板 / 插头嵌入 ---------------- */
+        const foldedQuickGroups = new Set();
+        const quickGroupKey = (profile) => profile.favorite ? 'favorites' : 'group:' + (profile.group || '');
+
         function buildProfileItems($root, surface) {
             const top = $root.scrollTop();
             $root.empty();
@@ -1932,15 +1936,15 @@
                 });
             };
 
-            const addItem = (p) => {
+            const addItem = (p, grouped) => {
                 const models = profileModels(p);
                 const folded = isModelFolded(p);
                 const multi = models.length > 1;
                 const item = $('<button type="button" class="aqs-qp-item"></button>')
                     .toggleClass('aqs-active', p.id === activeId)
                     .toggleClass('aqs-has-models', multi);
+                if (p.id === activeId) item.attr('aria-current', 'true');
                 const main = $('<span class="aqs-qp-main"></span>').appendTo(item);
-                $('<span class="aqs-qp-dot" aria-hidden="true"></span>').appendTo(main);
                 const nameRow = $('<span class="aqs-qp-name-row"></span>').appendTo(main);
                 $('<span class="aqs-qp-name"></span>').text(p.name).appendTo(nameRow);
                 if (profileFormatLabel(p)) {
@@ -1968,6 +1972,7 @@
                     bindQpClick(item, async () => applyProfile(p, models[0] || undefined));
                 }
                 const row = $('<div class="aqs-quick-site"></div>')
+                    .toggleClass('aqs-grouped', grouped)
                     .attr('data-profile-id', p.id)
                     .append(item)
                     .appendTo($root);
@@ -1978,11 +1983,14 @@
                 bindQpClick(use, async () => applyProfile(p, models[0] || undefined));
 
                 if (multi && !folded) {
-                    const modelList = $('<div class="aqs-qp-model-list"></div>').attr('data-cols', settings.quickModelCols);
+                    const modelList = $('<div class="aqs-qp-model-list"></div>')
+                        .toggleClass('aqs-grouped', grouped).attr('data-cols', settings.quickModelCols);
                     for (const m of models) {
+                        const selected = p.id === activeId && m === activeModel;
                         const choice = $('<button type="button" class="aqs-qp-item aqs-qp-model-choice"></button>')
-                            .toggleClass('aqs-active', p.id === activeId && m === activeModel)
+                            .toggleClass('aqs-active', selected)
                             .attr('title', '切换到：' + p.name + ' · ' + m);
+                        if (selected) choice.attr('aria-current', 'true');
                         const choiceMain = $('<span class="aqs-qp-main"></span>').appendTo(choice);
                         $('<span class="aqs-qp-name"></span>').text(m).appendTo(choiceMain);
                         bindQpClick(choice, async () => applyProfile(p, m));
@@ -1993,18 +2001,31 @@
             };
 
             let lastGroup = null;
+            let groupHeadingCount = 0;
             filtered.forEach((p) => {
-                const group = p.favorite ? 'favorites' : 'group:' + (p.group || '');
-                const g = p.favorite ? '收藏' : p.group;
-                if (g) {
-                    if (group !== lastGroup) {
-                        $('<div class="aqs-qp-group"></div>').text(g).appendTo($root);
-                        lastGroup = group;
-                    }
-                } else {
-                    lastGroup = '';
+                const name = p.favorite ? '收藏' : p.group;
+                const group = quickGroupKey(p);
+                const collapsed = Boolean(name && !searchQuery && foldedQuickGroups.has(group));
+                if (name && group !== lastGroup) {
+                    const headingIndex = groupHeadingCount++;
+                    const heading = $('<button type="button" class="aqs-btn aqs-qp-group"></button>')
+                        .attr({ 'aria-expanded': String(!collapsed), 'aria-disabled': String(Boolean(searchQuery)) })
+                        .appendTo($root);
+                    $('<i class="fa-regular fa-folder" aria-hidden="true"></i>').appendTo(heading);
+                    $('<span></span>').text(name).appendTo(heading);
+                    $('<i class="fa-solid fa-chevron-down aqs-group-chevron" aria-hidden="true"></i>').appendTo(heading);
+                    bindQpClick(heading, () => {
+                        if (searchQuery) return;
+                        if (collapsed) foldedQuickGroups.delete(group);
+                        else foldedQuickGroups.add(group);
+                        renderAll();
+                        const headings = $root.children('.aqs-qp-group');
+                        headings.eq(headingIndex).trigger('focus');
+                        if (surface === 'quick') layoutQuickPanel(document.getElementById('aqs_wand_btn'));
+                    });
                 }
-                addItem(p);
+                if (!collapsed) addItem(p, Boolean(name));
+                lastGroup = group;
             });
 
             $root.scrollTop(top);
@@ -2166,7 +2187,9 @@
             const bar = $('<div class="aqs-search-bar"></div>');
             if (surface === 'embed') bar.attr('id', 'aqs_embed_search');
             if (surface === 'quick') bar.addClass('aqs-qp-search');
-            const input = $('<input class="text_pole aqs-search-input" type="search" placeholder="搜索站点…" aria-label="搜索站点" autocomplete="off">').val(searchQuery);
+            const searchLabel = surface === 'settings' ? '搜索站点' : '搜索站点或模型';
+            const input = $('<input class="text_pole aqs-search-input" type="search" autocomplete="off">')
+                .attr({ placeholder: searchLabel + '…', 'aria-label': searchLabel }).val(searchQuery);
             const clear = $('<button type="button" class="aqs-btn aqs-search-clear" aria-label="清除搜索"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>');
             bar.append(input, clear);
             host.append(bar);
@@ -2192,7 +2215,7 @@
             let filters = panel.children('.aqs-qp-filters');
             if (!filters.length) {
                 filters = $('<div class="aqs-qp-filters" role="group" aria-label="站点范围"></div>').insertAfter(panel.children('.aqs-quick-head'));
-                for (const [value, label] of [['all', '全部'], ['recent', '最近'], ['favorites', '★ 收藏']]) {
+                for (const [value, label] of [['all', '全部'], ['recent', '最近'], ['favorites', '收藏']]) {
                     $('<button type="button" class="aqs-btn aqs-qp-filter"></button>')
                         .attr('data-filter', value).text(label)
                         .on('click', () => {
@@ -2202,6 +2225,7 @@
                             layoutQuickPanel(document.getElementById('aqs_wand_btn'));
                         }).appendTo(filters);
                 }
+                if (panel.is('#aqs_api_embed')) $('<span id="aqs_api_embed_count" class="aqs-qp-count"></span>').appendTo(filters);
                 $('<button type="button" class="aqs-btn aqs-cols-toggle"></button>')
                     .on('click', () => {
                         settings.quickModelCols = settings.quickModelCols === 1 ? 2 : 1;
@@ -2282,6 +2306,7 @@
                 settings.quickFilter = 'all';
                 save();
             }
+            foldedQuickGroups.delete(quickGroupKey(profile));
             if (surface === 'embed') setEmbedCollapsed(false);
             renderAll();
             if (surface === 'quick') layoutQuickPanel(document.getElementById('aqs_wand_btn'));
@@ -2409,7 +2434,6 @@
             else host.prepend(box);
             const bar = addQuickSearch(box.children('.aqs-quick-head'), 'embed');
             $('<span id="aqs_api_embed_title" class="aqs-embed-title"><i class="fa-solid fa-shuffle aqs-grad-icon" aria-hidden="true"></i><span class="aqs-embed-title-main">API 快切</span><span class="aqs-embed-title-cur"></span></span>').prependTo(bar);
-            $('<span id="aqs_api_embed_count" class="aqs-chip aqs-chip-dim">空</span>').appendTo(bar);
             $('<button type="button" id="aqs_api_embed_toggle" class="aqs-btn" aria-label="展开或收起快切" aria-expanded="true"><i class="fa-solid fa-chevron-up" aria-hidden="true"></i></button>').appendTo(bar);
             box.find('#aqs_api_embed_toggle').on('click', () => setEmbedCollapsed(!box.hasClass('aqs-collapsed')));
             if (settings.embedCollapsed) setEmbedCollapsed(true);
