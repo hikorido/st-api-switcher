@@ -1305,6 +1305,19 @@ const scenarios = {
             return host.scrollHeight <= host.clientHeight + 1;
         }), true);
 
+        // Modern UI fixes the active inner drawer to its natural height by default.
+        await page.evaluate(() => {
+            const style = document.createElement('style');
+            style.textContent = '.th-modern-extension-drawer-active { flex: 0 0 auto !important; }';
+            document.head.append(style);
+            document.querySelector('#aqs_settings > .inline-drawer').classList.add('th-modern-extension-drawer-active');
+        });
+        assert.equal(await page.evaluate(() => {
+            const root = document.getElementById('aqs_settings').getBoundingClientRect();
+            const drawer = document.querySelector('#aqs_settings > .inline-drawer').getBoundingClientRect();
+            return Math.abs(root.bottom - drawer.bottom) < 2;
+        }), true);
+
         // A sidebar-style detail pane can clip overflow and contain unrelated drawers.
         await page.evaluate(() => {
             const host = document.getElementById('test_detail_host');

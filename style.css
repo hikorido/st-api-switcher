@@ -662,6 +662,10 @@
     border-radius: 12px;
     font-family: var(--aqs-font);
 }
+/* Modern UI fixes active drawers at their content height; allow this shell to fill its host. */
+.aqs-settings > .inline-drawer.th-modern-extension-drawer-active {
+    flex: 1 1 auto !important;
+}
 .aqs-settings > .inline-drawer > .inline-drawer-header {
     flex: none;
     background: var(--aqs-bg);
