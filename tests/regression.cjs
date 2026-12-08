@@ -1305,6 +1305,21 @@ const scenarios = {
             return host.scrollHeight <= host.clientHeight + 1;
         }), true);
 
+        // A sidebar-style detail pane can clip overflow and contain unrelated drawers.
+        await page.evaluate(() => {
+            const host = document.getElementById('test_detail_host');
+            host.style.overflowY = 'hidden';
+            const sidebar = document.createElement('div');
+            sidebar.className = 'extension_container';
+            sidebar.style.height = '20px';
+            host.prepend(sidebar);
+            window.dispatchEvent(new Event('resize'));
+        });
+        await wait(page, () => {
+            const root = document.getElementById('aqs_settings');
+            return root.getBoundingClientRect().height >= 700 && root.style.getPropertyValue('--aqs-settings-min-h');
+        });
+
         // Collapsed drawer must NOT keep stretched height
         await page.evaluate(() => {
             const content = document.querySelector('#aqs_settings > .inline-drawer > .inline-drawer-content');

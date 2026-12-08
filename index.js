@@ -2311,7 +2311,7 @@
 
         function findSettingsHost(root) {
             for (let el = root.parentElement; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
-                if (el.clientHeight >= 200 && /^(auto|scroll)$/.test(getComputedStyle(el).overflowY)) {
+                if (el.clientHeight >= 200 && /^(auto|scroll|hidden)$/.test(getComputedStyle(el).overflowY)) {
                     return el;
                 }
             }
@@ -2356,7 +2356,7 @@
                 root.style.removeProperty('--aqs-settings-min-h');
                 return;
             }
-            const hasOtherVisible = [...host.querySelectorAll('.inline-drawer, .extension_container')].some(el => {
+            const hasOtherVisible = [...root.parentElement.querySelectorAll('.inline-drawer, .extension_container')].some(el => {
                 if (el === root || root.contains(el) || el.contains(root)) return false;
                 const rect = el.getBoundingClientRect();
                 return rect.width > 0 && rect.height > 0;
@@ -2973,6 +2973,8 @@
                 container.prepend(settingsPanel);
                 sizeDrawerSurfaces();
                 renderList();
+            } else {
+                syncSettingsFill();
             }
         }
         let settingsPanel;
