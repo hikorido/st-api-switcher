@@ -1907,15 +1907,16 @@
         /* ---------------- 快捷面板 / 插头嵌入 ---------------- */
         const foldedQuickGroups = new Set();
         const quickGroupKey = (profile) => profile.favorite ? 'favorites' : 'group:' + (profile.group || '');
+        const quickListViews = new WeakMap();
 
         function buildProfileItems($root, surface) {
+            const root = $root[0];
+            if (!root) return;
             const top = $root.scrollTop();
-            $root.empty();
-            const activeId = currentProfile()?.id;
-            const activeModel = currentModel();
-            const sourceProfiles = profileFilterList();
-            const filtered = sourceProfiles.filter(matchSearch);
+            const filtered = profileFilterList().filter(matchSearch);
             if (!filtered.length) {
+                quickListViews.delete(root);
+                $root.empty();
                 const message = searchQuery ? '没有匹配「' + searchQuery + '」的站点'
                     : !settings.profiles.length ? '先去扩展设置里添加站点'
                     : settings.quickFilter === 'recent' ? '还没有最近使用的站点，切换后会显示在这里'
@@ -1925,6 +1926,32 @@
                 return;
             }
 
+            const activeId = currentProfile()?.id;
+            const activeModel = currentModel();
+            const searching = Boolean(searchQuery);
+            const entries = filtered.map((profile) => {
+                const group = quickGroupKey(profile);
+                const name = profile.favorite ? '收藏' : profile.group;
+                const collapsed = Boolean(name && !searching && foldedQuickGroups.has(group));
+                return {
+                    profile, group, name, collapsed,
+                    models: profileModels(profile),
+                    folded: isModelFolded(profile),
+                    badge: profileFormatLabel(profile),
+                };
+            });
+            // Reuse the buttons when only the active site or model changes so their CSS transitions can run.
+            const layout = JSON.stringify([searching, entries.map(({ profile, group, name, collapsed, models, folded, badge }) => [
+                profile.id, profile.name, group, name, collapsed, models, folded, badge,
+            ])]);
+            const previous = quickListViews.get(root);
+            if (previous?.layout === layout && filtered.every((profile, index) => profile === previous.profiles[index])) {
+                previous.updateSelection(activeId, activeModel);
+                return;
+            }
+
+            $root.empty();
+            const siteRows = [];
             const bindQpClick = (item, handler) => {
                 item.on('pointerdown mousedown touchstart click', async (e) => {
                     // down 阶段只拦冒泡，避免魔法棒菜单被当成点外部关掉；勿 preventDefault，否则手机可能不出 click
@@ -1936,27 +1963,21 @@
                 });
             };
 
-            const addItem = (p, grouped) => {
-                const models = profileModels(p);
-                const folded = isModelFolded(p);
+            const addItem = ({ profile: p, name, models, folded, badge }) => {
                 const multi = models.length > 1;
+                const grouped = Boolean(name);
                 const item = $('<button type="button" class="aqs-qp-item"></button>')
-                    .toggleClass('aqs-active', p.id === activeId)
                     .toggleClass('aqs-has-models', multi);
-                if (p.id === activeId) item.attr('aria-current', 'true');
                 const main = $('<span class="aqs-qp-main"></span>').appendTo(item);
                 const nameRow = $('<span class="aqs-qp-name-row"></span>').appendTo(main);
                 $('<span class="aqs-qp-name"></span>').text(p.name).appendTo(nameRow);
-                if (profileFormatLabel(p)) {
-                    $('<span class="aqs-source-badge aqs-qp-source-badge"></span>').text(profileFormatLabel(p)).appendTo(nameRow);
+                if (badge) {
+                    $('<span class="aqs-source-badge aqs-qp-source-badge"></span>').text(badge).appendTo(nameRow);
                 }
                 if (p.favorite) $('<span class="aqs-qp-favorite" aria-hidden="true">★</span>').appendTo(item);
-                if (models.length) {
-                    $('<span class="aqs-qp-model"></span>')
-                        .text(p.id === activeId && activeModel ? activeModel : models[0])
-                        .attr('title', models.join('\n'))
-                        .appendTo(main);
-                }
+                const modelLabel = models.length
+                    ? $('<span class="aqs-qp-model"></span>').attr('title', models.join('\n')).appendTo(main)[0]
+                    : null;
                 if (multi) {
                     $('<span class="aqs-qp-chevron"></span>').html('<i class="fa-solid ' + (folded ? 'fa-chevron-right' : 'fa-chevron-down') + '"></i>').appendTo(item);
                     item.attr({ title: '展开 / 折叠模型：' + p.name, 'aria-expanded': String(!folded) });
@@ -1982,30 +2003,28 @@
                     .appendTo(row);
                 bindQpClick(use, async () => applyProfile(p, models[0] || undefined));
 
+                const choices = [];
                 if (multi && !folded) {
                     const modelList = $('<div class="aqs-qp-model-list"></div>')
                         .toggleClass('aqs-grouped', grouped).attr('data-cols', settings.quickModelCols);
                     for (const m of models) {
-                        const selected = p.id === activeId && m === activeModel;
                         const choice = $('<button type="button" class="aqs-qp-item aqs-qp-model-choice"></button>')
-                            .toggleClass('aqs-active', selected)
                             .attr('title', '切换到：' + p.name + ' · ' + m);
-                        if (selected) choice.attr('aria-current', 'true');
                         const choiceMain = $('<span class="aqs-qp-main"></span>').appendTo(choice);
                         $('<span class="aqs-qp-name"></span>').text(m).appendTo(choiceMain);
                         bindQpClick(choice, async () => applyProfile(p, m));
                         modelList.append(choice);
+                        choices.push(choice);
                     }
                     $root.append(modelList);
                 }
+                siteRows.push({ id: p.id, item, modelLabel, models, choices });
             };
 
             let lastGroup = null;
             let groupHeadingCount = 0;
-            filtered.forEach((p) => {
-                const name = p.favorite ? '收藏' : p.group;
-                const group = quickGroupKey(p);
-                const collapsed = Boolean(name && !searchQuery && foldedQuickGroups.has(group));
+            for (const entry of entries) {
+                const { name, group, collapsed } = entry;
                 if (name && group !== lastGroup) {
                     const headingIndex = groupHeadingCount++;
                     const heading = $('<button type="button" class="aqs-btn aqs-qp-group"></button>')
@@ -2024,10 +2043,26 @@
                         if (surface === 'quick') layoutQuickPanel(document.getElementById('aqs_wand_btn'));
                     });
                 }
-                if (!collapsed) addItem(p, Boolean(name));
+                if (!collapsed) addItem(entry);
                 lastGroup = group;
-            });
+            }
 
+            const updateSelection = (siteId, model) => {
+                for (const { id, item, modelLabel, models, choices } of siteRows) {
+                    const selected = id === siteId;
+                    item.toggleClass('aqs-active', selected).attr('aria-current', selected ? 'true' : null);
+                    if (modelLabel) {
+                        const text = selected && model ? model : models[0];
+                        if (modelLabel.textContent !== text) modelLabel.textContent = text;
+                    }
+                    choices.forEach((choice, index) => {
+                        const current = selected && models[index] === model;
+                        choice.toggleClass('aqs-active', current).attr('aria-current', current ? 'true' : null);
+                    });
+                }
+            };
+            quickListViews.set(root, { layout, profiles: filtered, updateSelection });
+            updateSelection(activeId, activeModel);
             $root.scrollTop(top);
         }
 

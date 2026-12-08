@@ -1,6 +1,9 @@
 /* Extension-owned palette, including surfaces portaled outside the host drawer. */
 :is(.aqs-settings, #aqs_api_embed, #aqs_quick_panel, #aqs_model_modal, .aqs-card-popover) {
     --aqs-radius: 10px;
+    --aqs-motion-duration: 180ms;
+    --aqs-press-duration: 90ms;
+    --aqs-motion-easing: cubic-bezier(.25, 1, .5, 1);
     --aqs-bg: #F4F8FB;
     --aqs-card: #FFFFFF;
     --aqs-selected: #DCEBF7;
@@ -232,7 +235,7 @@
 #aqs_model_modal .aqs-modal-box {
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 4px;
     width: min(40rem, 100%);
     height: min(40rem, 100%);
     min-height: 0;
@@ -264,7 +267,7 @@
 }
 #aqs_model_modal .aqs-modal-item > button { flex: none; }
 @media (pointer: coarse) {
-    #aqs_model_modal .aqs-modal-choice { min-height: 36px; }
+    #aqs_model_modal { --aqs-model-row-height: 36px; }
     #aqs_model_modal .aqs-btn { min-width: 36px; }
 }
 #aqs_model_modal .aqs-modal-close, #aqs_quick_panel .aqs-qp-close { min-width: 28px; width: 28px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
@@ -319,6 +322,7 @@
     overflow-wrap: anywhere;
 }
 :is(#aqs_quick_panel, #aqs_api_embed) .aqs-btn.aqs-qp-group:hover { background: var(--aqs-hover); }
+#aqs_quick_panel .aqs-qp-group > .aqs-group-chevron { margin-inline-start: auto; }
 #aqs_quick_panel input.aqs-search-input { background-color: var(--aqs-fill); }
 #aqs_quick_panel .aqs-qp-locate, #aqs_api_embed_locate { min-width: 36px; }
 .aqs-form-card {
@@ -564,7 +568,6 @@
     border-radius: var(--aqs-radius);
     padding: 0 4px 0 10px;
     margin-block: 0;
-    transition: background-color 140ms ease;
 }
 :is(#aqs_quick_panel, #aqs_api_embed) .aqs-quick-site:hover { background: var(--aqs-hover); }
 :is(#aqs_quick_panel, #aqs_api_embed) .aqs-quick-site:has(> .aqs-qp-item.aqs-active) { background: var(--aqs-selected); }
@@ -648,6 +651,19 @@
 .aqs-popover-danger:hover { background: var(--aqs-danger-bg); color: var(--aqs-danger); }
 .aqs-popover-danger:active { background: var(--aqs-danger); color: var(--aqs-danger-press-text); }
 
+:where(.aqs-settings, #aqs_api_embed, #aqs_quick_panel, #aqs_model_modal, .aqs-card-popover)
+:is(.aqs-btn, .aqs-gchip, .aqs-card, .aqs-qp-close, .aqs-modal-close, .aqs-quick-site, .aqs-qp-item, .aqs-modal-item, .aqs-popover-item) {
+    transition: background-color var(--aqs-motion-duration) var(--aqs-motion-easing),
+                color var(--aqs-motion-duration) var(--aqs-motion-easing);
+}
+.aqs-popover-item:active { transition-duration: var(--aqs-press-duration); }
+@media (prefers-reduced-motion: reduce) {
+    :is(.aqs-settings, #aqs_api_embed, #aqs_quick_panel, #aqs_model_modal, .aqs-card-popover) {
+        --aqs-motion-duration: 0ms;
+        --aqs-press-duration: 0ms;
+    }
+}
+
 /* Model picker */
 #aqs_model_modal .aqs-modal-actions { justify-content: space-between; align-items: center; }
 .aqs-modal-tabs, .aqs-modal-bulk { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
@@ -655,14 +671,22 @@
 #aqs_model_modal .aqs-modal-bulk .aqs-btn { background: var(--aqs-fill); }
 #aqs_model_modal .aqs-modal-actions .aqs-btn:hover { background: var(--aqs-hover); color: var(--aqs-hover-text); }
 #aqs_model_modal .aqs-modal-actions .aqs-btn[aria-pressed="true"] { background: var(--aqs-selected); color: var(--aqs-text); font-weight: 700; }
-#aqs_model_modal .aqs-modal-item { background: transparent; min-height: 36px; padding: 0 6px 0 10px; gap: 6px; }
+#aqs_model_modal .aqs-modal-item { background: transparent; min-height: var(--aqs-model-row-height, 30px); padding: 0 6px 0 10px; gap: 6px; }
 #aqs_model_modal .aqs-modal-item:hover { background: var(--aqs-hover); }
 #aqs_model_modal .aqs-modal-item.aqs-picked { background: var(--aqs-selected); }
 #aqs_model_modal .aqs-modal-item.aqs-picked .aqs-modal-choice { font-weight: 700; }
 #aqs_model_modal .aqs-modal-item .aqs-btn { background: transparent; color: var(--aqs-muted); min-height: 28px; padding: 2px 8px; }
 #aqs_model_modal .aqs-modal-item .aqs-btn:hover { background: var(--aqs-hover); }
 #aqs_model_modal .aqs-modal-item .aqs-btn[aria-pressed="true"] { color: var(--aqs-text); font-weight: 700; }
-#aqs_model_modal .aqs-modal-choice { position: relative; min-height: 36px; padding-block: 3px; }
+#aqs_model_modal .aqs-modal-choice {
+    position: relative;
+    box-sizing: border-box;
+    min-height: var(--aqs-model-row-height, 30px);
+    padding-block: 2px;
+}
+@media (pointer: coarse) {
+    #aqs_model_modal .aqs-modal-item > .aqs-btn { min-height: 32px; }
+}
 #aqs_model_modal .aqs-modal-choice input {
     position: absolute;
     inset: 0;
@@ -681,7 +705,7 @@
     #aqs_model_modal.aqs-short .aqs-modal-box { gap: 4px; padding: 6px; }
     #aqs_model_modal.aqs-short .aqs-btn, #aqs_model_modal.aqs-short .aqs-modal-close { min-height: 32px; }
     #aqs_model_modal.aqs-short input.text_pole.aqs-modal-filter { min-height: 32px; }
-    #aqs_model_modal.aqs-short .aqs-modal-choice { min-height: 32px; }
+    #aqs_model_modal.aqs-short .aqs-modal-choice { min-height: max(32px, var(--aqs-model-row-height, 30px)); }
 }
 
 /* Drawer shell follows the extension theme and stretches cleanly in solo detail panes. */

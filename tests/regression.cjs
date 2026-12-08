@@ -299,7 +299,16 @@ const scenarios = {
         await page.locator('#aqs_key').fill('fixture-own');
         await activate(page.locator('#aqs_fetch_models'));
         const list = page.locator('.aqs-modal-list');
-        await page.locator('.aqs-modal-item').first().waitFor(timeout);
+        const row = list.locator('.aqs-modal-item').first();
+        await row.waitFor(timeout);
+        const measureRow = () => row.evaluate(el => {
+            const style = getComputedStyle(el);
+            return { height: el.getBoundingClientRect().height, radius: style.borderRadius, duration: style.transitionDuration };
+        });
+        assert.deepEqual(await measureRow(), { height: touch ? 36 : 30, radius: '10px', duration: '0.18s, 0.18s' });
+        await page.emulateMedia({ reducedMotion: 'reduce' });
+        assert.equal((await measureRow()).duration, '0s, 0s');
+        await page.emulateMedia({ reducedMotion: 'no-preference' });
         await bounds(page, '.aqs-modal-box', size.width, size.height);
         assert.equal(await page.locator('.aqs-modal-filter').evaluate(el => el === document.activeElement), !touch);
         await activate(page.locator('.aqs-modal-filter'));
@@ -470,8 +479,23 @@ const scenarios = {
         assert.equal(await choice.evaluate(el => el.scrollWidth <= el.clientWidth && getComputedStyle(el).whiteSpace === 'normal'), true);
         await activate(page.locator('#aqs_wand_btn'));
         await bounds(page, '#aqs_quick_panel', 240, 380);
-        assert.equal(await page.locator('#aqs_quick_panel .aqs-qp-model-list .aqs-qp-name').first().innerText(), model);
-        assert.equal(await page.locator('#aqs_quick_panel .aqs-qp-model-list').getAttribute('data-cols'), '1');
+        const quick = page.locator('#aqs_quick_panel');
+        assert.equal(await quick.locator('.aqs-qp-model-list .aqs-qp-name').first().innerText(), model);
+        assert.equal(await quick.locator('.aqs-qp-model-list').getAttribute('data-cols'), '1');
+        const heading = quick.locator('.aqs-qp-group').first();
+        assert.ok(await heading.evaluate(el => {
+            const arrow = el.querySelector('.aqs-group-chevron');
+            const padding = parseFloat(getComputedStyle(el).paddingRight);
+            return Math.abs(el.getBoundingClientRect().right - arrow.getBoundingClientRect().right - padding) < 1;
+        }));
+        const modelChoices = [quick, embed].map(panel => panel.getByRole('button', { name: 'short-model', exact: true }));
+        const nodes = await Promise.all(modelChoices.map(modelChoice => modelChoice.elementHandle(timeout)));
+        await activate(modelChoices[0]);
+        await wait(page, () => testState.connects.at(-1)?.model === 'short-model'
+            && document.querySelectorAll('.aqs-qp-model-choice[aria-current="true"]').length === 2);
+        for (const node of nodes) {
+            assert.equal(await node.evaluate(el => el.isConnected && el.getAttribute('aria-current') === 'true'), true);
+        }
         await activate(page.locator('#aqs_quick_close'));
         await activate(card.getByRole('button', { name: '编辑' }));
         assert.equal(await card.locator('#aqs_url').inputValue(), host);
@@ -1098,11 +1122,13 @@ const scenarios = {
             await activate(trigger);
             for (const label of ['检查模型列表', '删除站点']) {
                 const item = menu.getByRole('button', { name: label, exact: true });
-                const contrast = () => item.evaluate(el => {
+                const contrast = () => item.evaluate(async el => {
                     const relativeLuminance = rgb => rgb.match(/\d+/g).slice(0, 3).map(Number)
                         .map(v => v / 255).map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4)
                         .reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], 0);
                     const style = getComputedStyle(el);
+                    void style.backgroundColor;
+                    await Promise.allSettled(el.getAnimations().map(animation => animation.finished));
                     const bg = style.backgroundColor === 'rgba(0, 0, 0, 0)' ? getComputedStyle(el.parentElement).backgroundColor : style.backgroundColor;
                     const values = [relativeLuminance(style.color), relativeLuminance(bg)].sort((a, b) => a - b);
                     return (values[1] + .05) / (values[0] + .05);
